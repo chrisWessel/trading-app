@@ -1,9 +1,9 @@
 {
-  "tunnel_url": "https://particle-september-jersey-soup.trycloudflare.com",
-  "webhook_url": "https://particle-september-jersey-soup.trycloudflare.com/webhook/mt5",
-  "health_url": "https://particle-september-jersey-soup.trycloudflare.com/health",
+  "tunnel_url": "https://archived-dish-refers-api.trycloudflare.com",
+  "webhook_url": "https://archived-dish-refers-api.trycloudflare.com/webhook/mt5",
+  "health_url": "https://archived-dish-refers-api.trycloudflare.com/health",
   "port": 8001,
-  "updated_at_utc": "2026-12-11T08:27:54.643021+00:00",
+  "updated_at_utc": "2026-12-11T14:05:28.261926+00:00",
   "mt5_connected": true,
   "mt5_terminal_name": "MetaTrader 5 EXNESS",
   "mt5_account_login": 223995620,
