@@ -468,22 +468,22 @@ export default function AutonomousBotLiveWindow({
 
       setIsExecutingAction(true);
       try {
-        // Guarded Dynamic Lot Sizing: scales with balance, leverage, and trend confidence while protecting margin
+        // Conservative Guarded Lot Sizing: scales gently with balance & confidence so a single loss never scares investors
         const isGold = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
         const effectiveLotSize = (() => {
           if (!reasonLabel.toLowerCase().includes('autopilot')) return lotSize;
-          // Small-account guardrail: under $20 stays at 0.01 to prevent margin call
-          if (accountBalance < 20) return 0.01;
-          // Approximate margin per 0.01 lot: Gold ~$2.05-$4.11 at 1:1000+, Forex ~$1.10-$2.71
+          if (accountBalance < 25) return 0.01;
           const marginPer01 = isGold
             ? accountLeverage >= 1000 ? 4.15 : 10.3
             : accountLeverage >= 1000 ? 1.15 : 2.75;
-          // Never use more than 35% of account balance as margin for a single trade
-          const maxLotsByMargin = Math.floor((accountBalance * 0.35) / marginPer01) * 0.01;
-          // Scale by balance & trend confidence (>= 92% gets full guarded scale, otherwise conservative)
+          const maxLotsByMargin = Math.floor((accountBalance * 0.25) / marginPer01) * 0.01;
+          const maxSafeTierLot = accountBalance < 50 ? 0.02 : accountBalance < 100 ? 0.03 : 0.05;
           const confidenceMult = signalConfidence >= 94 ? 1.0 : signalConfidence >= 90 ? 0.75 : 0.5;
           const targetLot = Number(
-            Math.max(lotSize, Math.min(maxLotsByMargin, (accountBalance / 25) * 0.01 * confidenceMult)).toFixed(2)
+            Math.max(
+              lotSize,
+              Math.min(maxLotsByMargin, maxSafeTierLot, (accountBalance / 35) * 0.01 * confidenceMult)
+            ).toFixed(2)
           );
           return Math.max(0.01, targetLot);
         })();
@@ -525,11 +525,11 @@ export default function AutonomousBotLiveWindow({
           ).toFixed(precision)
         );
 
-        // In Scalp Harvester mode, compute exact broker TP ($1.50 Gold / $1.20 Forex) and SL ($2.50)
-        // so MT5 executes them at the exact millisecond price touches them (zero browser polling lag).
+        // In Scalp Harvester mode, compute exact broker TP ($3.00 Gold / $2.40 Forex) and SL ($1.50)
+        // for a positive 2:1 reward-to-risk executed directly by MT5 (zero browser polling lag).
         const contractMult = getContractMultiplier(symbol);
-        const scalpTpDollars = isGold ? 1.50 : 1.20;
-        const scalpSlDollars = 2.50;
+        const scalpTpDollars = isGold ? 3.00 : 2.40;
+        const scalpSlDollars = 1.50;
         const scalpTpDist = scalpTpDollars / Math.max(0.01 * contractMult, effectiveLotSize * contractMult);
         const scalpSlDist = scalpSlDollars / Math.max(0.01 * contractMult, effectiveLotSize * contractMult);
 
@@ -1070,11 +1070,11 @@ export default function AutonomousBotLiveWindow({
           const isGoldTrade =
             trade.symbol.toUpperCase().includes('XAU') ||
             trade.symbol.toUpperCase().includes('GOLD');
-          const scalpTargetDollars = isGoldTrade ? 1.50 : 1.20;
+          const scalpTargetDollars = isGoldTrade ? 3.00 : 2.40;
           const hitScalpHarvest =
             scalpHarvesterRef.current && trade.floatingPnlDollars >= scalpTargetDollars;
           const hitScalpStop =
-            scalpHarvesterRef.current && trade.floatingPnlDollars <= -2.50;
+            scalpHarvesterRef.current && trade.floatingPnlDollars <= -1.50;
 
           if (hitScalpHarvest) {
             setAiCurrentCommand({
@@ -1648,7 +1648,7 @@ export default function AutonomousBotLiveWindow({
                     }`}
                     title="Toggle between Micro-Scalp Harvester ($1.50 quick bank) and Trend Runner (trailing stop)"
                   >
-                    {scalpHarvesterMode ? '⚡ Scalp Harvest ($1.50)' : '🚀 Trend Runner'}
+                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$3 / -$1.50)' : '🚀 Trend Runner'}
                   </button>
                 </div>
               </div>
