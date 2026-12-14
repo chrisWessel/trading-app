@@ -459,12 +459,32 @@ export default function AutonomousBotLiveWindow({
 
       setIsExecutingAction(true);
       try {
+        // Guarded Dynamic Lot Sizing: scales with balance, leverage, and trend confidence while protecting margin
+        const isGold = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
+        const effectiveLotSize = (() => {
+          if (!reasonLabel.toLowerCase().includes('autopilot')) return lotSize;
+          // Small-account guardrail: under $20 stays at 0.01 to prevent margin call
+          if (accountBalance < 20) return 0.01;
+          // Approximate margin per 0.01 lot: Gold ~$2.05-$4.11 at 1:1000+, Forex ~$1.10-$2.71
+          const marginPer01 = isGold
+            ? accountLeverage >= 1000 ? 4.15 : 10.3
+            : accountLeverage >= 1000 ? 1.15 : 2.75;
+          // Never use more than 35% of account balance as margin for a single trade
+          const maxLotsByMargin = Math.floor((accountBalance * 0.35) / marginPer01) * 0.01;
+          // Scale by balance & trend confidence (>= 92% gets full guarded scale, otherwise conservative)
+          const confidenceMult = signalConfidence >= 94 ? 1.0 : signalConfidence >= 90 ? 0.75 : 0.5;
+          const targetLot = Number(
+            Math.max(lotSize, Math.min(maxLotsByMargin, (accountBalance / 25) * 0.01 * confidenceMult)).toFixed(2)
+          );
+          return Math.max(0.01, targetLot);
+        })();
+
         const levels = calculateRiskBasedLevels({
           symbol,
           entryPrice: entryHint,
           isBuy: dir === 'BUY',
           accountBalance,
-          lotSize,
+          lotSize: effectiveLotSize,
           riskPercent,
           precision,
           structuralSwingLow: swingLow,
@@ -473,7 +493,6 @@ export default function AutonomousBotLiveWindow({
         });
 
         // Soft Structure SL sits right beyond the Swing Low/High (watched on candle close after 12s grace)
-        const isGold = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
         const maxSoftDollars = accountBalance <= 15 ? 0.75 : accountBalance <= 30 ? 1.25 : 1.80;
         const softDist = isGold
           ? Math.min(maxSoftDollars, Math.max(0.60, levels.slDistance * 0.45))
@@ -492,7 +511,7 @@ export default function AutonomousBotLiveWindow({
           mode: 'place_order',
           symbol,
           action: dir,
-          volume: lotSize,
+          volume: effectiveLotSize,
           stop_loss: levels.stopLoss,
           take_profit: levels.tp1,
           timeframe,
@@ -1010,14 +1029,12 @@ export default function AutonomousBotLiveWindow({
               (trade.direction === 'BUY' && trade.currentPrice <= trade.hardBrokerSl) ||
               (trade.direction === 'SELL' && trade.currentPrice >= trade.hardBrokerSl));
 
-          if (hitTp1 || hitExhaustionInProfit) {
+          if (hitExhaustionInProfit) {
             setAiCurrentCommand({
               badge: 'TAKE MONEY NOW',
               color: 'emerald',
               title: `💰 AI COMMAND: TAKE PROFIT NOW (+$${trade.floatingPnlDollars.toFixed(2)})`,
-              explanation: hitTp1
-                ? `Price reached TP1 ($${trade.tp1Price.toFixed(precision)})! Closing position automatically to bank profit.`
-                : `Trend reached opposing Fair Value Gap exhaustion in profit (+$${trade.floatingPnlDollars.toFixed(2)})! Banking profit now.`,
+              explanation: `Trend reached opposing Fair Value Gap exhaustion in profit (+$${trade.floatingPnlDollars.toFixed(2)})! Banking profit now.`,
             });
             if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 6000) {
               lastAutoActionMsRef.current = nowMs;
@@ -1025,6 +1042,54 @@ export default function AutonomousBotLiveWindow({
                 'TAKE_PROFIT',
                 `Target reached at $${trade.currentPrice.toFixed(precision)} (+$${trade.floatingPnlDollars.toFixed(2)} banked).`
               );
+            }
+          } else if (hitTp1) {
+            // Trend-Runner Trailing Stop: if trend is still aligned, lock profit & trail SL instead of capping gains early!
+            if (engineDir === trade.direction && trade.floatingPnlDollars > 0) {
+              const trailPad = Math.abs(trade.currentPrice - trade.entryPrice) * 0.45;
+              const newTrailSl = Number(
+                (trade.direction === 'BUY'
+                  ? Math.max(trade.entryPrice, trade.currentPrice - trailPad)
+                  : Math.min(trade.entryPrice, trade.currentPrice + trailPad)
+                ).toFixed(precision)
+              );
+              const nextTp = Number(
+                (trade.direction === 'BUY'
+                  ? trade.currentPrice + Math.max(trailPad, Math.abs(trade.tp2Price - trade.entryPrice) * 0.5)
+                  : trade.currentPrice - Math.max(trailPad, Math.abs(trade.entryPrice - trade.tp2Price) * 0.5)
+                ).toFixed(precision)
+              );
+              setActiveTrade((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      hardBrokerSl: newTrailSl,
+                      softStructureSl: newTrailSl,
+                      tp1Price: nextTp,
+                      breakevenLocked: true,
+                    }
+                  : null
+              );
+              setAiCurrentCommand({
+                badge: 'HOLD / RIDE TREND',
+                color: 'emerald',
+                title: `🚀 TREND RUNNER ACTIVE: Trailing Profit (+$${trade.floatingPnlDollars.toFixed(2)})`,
+                explanation: `TP1 hit with ${trade.direction} trend still strong! Locked trailing SL at $${newTrailSl.toFixed(precision)} and extended target to $${nextTp.toFixed(precision)}.`,
+              });
+            } else {
+              setAiCurrentCommand({
+                badge: 'TAKE MONEY NOW',
+                color: 'emerald',
+                title: `💰 AI COMMAND: TAKE PROFIT NOW (+$${trade.floatingPnlDollars.toFixed(2)})`,
+                explanation: `Price reached TP1 ($${trade.tp1Price.toFixed(precision)})! Closing position automatically to bank profit.`,
+              });
+              if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 6000) {
+                lastAutoActionMsRef.current = nowMs;
+                await closeActiveBotTrade(
+                  'TAKE_PROFIT',
+                  `Target reached at $${trade.currentPrice.toFixed(precision)} (+$${trade.floatingPnlDollars.toFixed(2)} banked).`
+                );
+              }
             }
           } else if (confirmedStructureBreak) {
             const failedDir = trade.direction;
@@ -1066,6 +1131,8 @@ export default function AutonomousBotLiveWindow({
               }
             }
           } else if (catastrophicLossBreached) {
+            const failedDir = trade.direction;
+            const reversalDir: 'BUY' | 'SELL' = failedDir === 'BUY' ? 'SELL' : 'BUY';
             setAiCurrentCommand({
               badge: 'STOP & EXIT NOW',
               color: 'rose',
@@ -1075,14 +1142,25 @@ export default function AutonomousBotLiveWindow({
             if (nowMs - lastAutoActionMsRef.current > 2500) {
               lastAutoActionMsRef.current = nowMs;
               failedDirectionLockoutRef.current = {
-                dir: trade.direction,
+                dir: failedDir,
                 untilMs: nowMs + 180000,
-                reason: `Emergency stop loss breached on ${trade.direction}.`,
+                reason: `Emergency stop loss breached on ${failedDir}.`,
               };
               await closeActiveBotTrade(
                 'STOP_REVERSE',
                 `Emergency circuit breaker: Loss -$${Math.abs(trade.floatingPnlDollars).toFixed(2)} exceeded safety limit -$${maxAllowedLossDollars.toFixed(2)}.`
               );
+              // Instant Reversal if Autopilot is ON and live order flow confirms the opposing direction
+              if (autopilotRef.current && engineDir === reversalDir) {
+                await executeBotOrder(
+                  reversalDir,
+                  tickNow,
+                  (analysis.trade_params as any)?.swing_low ?? analysis.support,
+                  (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
+                  (analysis.trade_params as any)?.atr,
+                  `AI Autopilot Instant Reversal to ${reversalDir} (Circuit Breaker Flip)`
+                );
+              }
             }
           } else if (hitBreakevenTrigger) {
             setAiCurrentCommand({
