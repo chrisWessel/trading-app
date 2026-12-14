@@ -230,9 +230,11 @@ export default function AutonomousBotLiveWindow({
   });
 
   const [directiveLogs, setDirectiveLogs] = useState<AIDirectiveLogItem[]>([]);
+  const [scalpHarvesterMode, setScalpHarvesterMode] = useState<boolean>(true);
 
   const activeTradeRef = useRef<ActiveBotTrade | null>(null);
   const autopilotRef = useRef<boolean>(false);
+  const scalpHarvesterRef = useRef<boolean>(true);
   const runBotBrainCycleRef = useRef<(() => void) | null>(null);
   const lastAutoEntryMsRef = useRef<number>(0);
   const lastAutoActionMsRef = useRef<number>(0);
@@ -247,6 +249,10 @@ export default function AutonomousBotLiveWindow({
   useEffect(() => {
     autopilotRef.current = autopilotEnabled;
   }, [autopilotEnabled]);
+
+  useEffect(() => {
+    scalpHarvesterRef.current = scalpHarvesterMode;
+  }, [scalpHarvesterMode]);
 
   useEffect(() => {
     if (currentPrice && currentPrice > 0) {
@@ -1046,7 +1052,29 @@ export default function AutonomousBotLiveWindow({
               (trade.direction === 'SELL' && trade.currentPrice >= trade.hardBrokerSl));
           const confirmedStructureBreak = closedSoftBreak || hardSlHit;
 
-          if (hitExhaustionInProfit) {
+          const isGoldTrade =
+            trade.symbol.toUpperCase().includes('XAU') ||
+            trade.symbol.toUpperCase().includes('GOLD');
+          const scalpTargetDollars = isGoldTrade ? 1.50 : 1.20;
+          const hitScalpHarvest =
+            scalpHarvesterRef.current && trade.floatingPnlDollars >= scalpTargetDollars;
+
+          if (hitScalpHarvest) {
+            setAiCurrentCommand({
+              badge: 'TAKE MONEY NOW',
+              color: 'emerald',
+              title: `⚡ SCALP HARVEST: Banking +$${trade.floatingPnlDollars.toFixed(2)} Now!`,
+              explanation: `Micro-Scalp Harvester target (+$${scalpTargetDollars.toFixed(2)}) reached! Banking profit immediately and scanning for the next setup.`,
+            });
+            if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 2500) {
+              lastAutoActionMsRef.current = nowMs;
+              await closeActiveBotTrade(
+                'TAKE_PROFIT',
+                `Scalp Harvester banked +$${trade.floatingPnlDollars.toFixed(2)} at $${trade.currentPrice.toFixed(precision)}.`
+              );
+              lastAutoEntryMsRef.current = 0; // Fast re-entry eligibility
+            }
+          } else if (hitExhaustionInProfit) {
             setAiCurrentCommand({
               badge: 'TAKE MONEY NOW',
               color: 'emerald',
@@ -1562,6 +1590,18 @@ export default function AutonomousBotLiveWindow({
                     </span>
                   )}
                   <span>· {lotSize} Lot</span>
+                  <button
+                    type="button"
+                    onClick={() => setScalpHarvesterMode((v) => !v)}
+                    className={`px-2 py-0.5 rounded font-bold border transition ${
+                      scalpHarvesterMode
+                        ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/60 hover:bg-emerald-900/80'
+                        : 'bg-indigo-950/80 text-indigo-300 border-indigo-500/60 hover:bg-indigo-900/80'
+                    }`}
+                    title="Toggle between Micro-Scalp Harvester ($1.50 quick bank) and Trend Runner (trailing stop)"
+                  >
+                    {scalpHarvesterMode ? '⚡ Scalp Harvest ($1.50)' : '🚀 Trend Runner'}
+                  </button>
                 </div>
               </div>
               <div className="text-right">
