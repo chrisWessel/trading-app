@@ -525,13 +525,28 @@ export default function AutonomousBotLiveWindow({
           ).toFixed(precision)
         );
 
+        // In Scalp Harvester mode, compute exact broker TP ($1.50 Gold / $1.20 Forex) and SL ($2.50)
+        // so MT5 executes them at the exact millisecond price touches them (zero browser polling lag).
+        const contractMult = getContractMultiplier(symbol);
+        const scalpTpDollars = isGold ? 1.50 : 1.20;
+        const scalpSlDollars = 2.50;
+        const scalpTpDist = scalpTpDollars / Math.max(0.01 * contractMult, effectiveLotSize * contractMult);
+        const scalpSlDist = scalpSlDollars / Math.max(0.01 * contractMult, effectiveLotSize * contractMult);
+
+        const orderSl = scalpHarvesterRef.current
+          ? Number((dir === 'BUY' ? entryHint - scalpSlDist : entryHint + scalpSlDist).toFixed(precision))
+          : levels.stopLoss;
+        const orderTp = scalpHarvesterRef.current
+          ? Number((dir === 'BUY' ? entryHint + scalpTpDist : entryHint - scalpTpDist).toFixed(precision))
+          : levels.tp1;
+
         const payload = {
           mode: 'place_order',
           symbol,
           action: dir,
           volume: effectiveLotSize,
-          stop_loss: levels.stopLoss,
-          take_profit: levels.tp1,
+          stop_loss: orderSl,
+          take_profit: orderTp,
           timeframe,
           dry_run: false,
           confirmed: true,
@@ -1342,7 +1357,7 @@ export default function AutonomousBotLiveWindow({
 
     runBotBrainCycleRef.current = runBotBrainCycle;
     runBotBrainCycle();
-    const interval = setInterval(runBotBrainCycle, 3500);
+    const interval = setInterval(runBotBrainCycle, 1500);
     return () => {
       mounted = false;
       clearInterval(interval);
