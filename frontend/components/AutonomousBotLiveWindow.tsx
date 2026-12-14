@@ -1058,6 +1058,8 @@ export default function AutonomousBotLiveWindow({
           const scalpTargetDollars = isGoldTrade ? 1.50 : 1.20;
           const hitScalpHarvest =
             scalpHarvesterRef.current && trade.floatingPnlDollars >= scalpTargetDollars;
+          const hitScalpStop =
+            scalpHarvesterRef.current && trade.floatingPnlDollars <= -2.50;
 
           if (hitScalpHarvest) {
             setAiCurrentCommand({
@@ -1066,13 +1068,44 @@ export default function AutonomousBotLiveWindow({
               title: `⚡ SCALP HARVEST: Banking +$${trade.floatingPnlDollars.toFixed(2)} Now!`,
               explanation: `Micro-Scalp Harvester target (+$${scalpTargetDollars.toFixed(2)}) reached! Banking profit immediately and scanning for the next setup.`,
             });
-            if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 2500) {
+            if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 1000) {
               lastAutoActionMsRef.current = nowMs;
               await closeActiveBotTrade(
                 'TAKE_PROFIT',
                 `Scalp Harvester banked +$${trade.floatingPnlDollars.toFixed(2)} at $${trade.currentPrice.toFixed(precision)}.`
               );
               lastAutoEntryMsRef.current = 0; // Fast re-entry eligibility
+            }
+          } else if (hitScalpStop) {
+            const failedDir = trade.direction;
+            const reversalDir: 'BUY' | 'SELL' = failedDir === 'BUY' ? 'SELL' : 'BUY';
+            setAiCurrentCommand({
+              badge: 'STOP & EXIT NOW',
+              color: 'rose',
+              title: `⚡ SCALP STOP (-$${Math.abs(trade.floatingPnlDollars).toFixed(2)}): Checking Reversal`,
+              explanation: `Scalp Harvester -$2.50 loss limit hit. Closing ${failedDir} immediately and checking where momentum is going!`,
+            });
+            if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 1000) {
+              lastAutoActionMsRef.current = nowMs;
+              failedDirectionLockoutRef.current = {
+                dir: failedDir,
+                untilMs: nowMs + 30000,
+                reason: `Scalp Harvester -$2.50 stop hit on ${failedDir}.`,
+              };
+              await closeActiveBotTrade(
+                'STOP_REVERSE',
+                `Scalp Harvester -$2.50 stop hit (-$${Math.abs(trade.floatingPnlDollars).toFixed(2)}).`
+              );
+              if (autopilotRef.current && engineDir === reversalDir) {
+                await executeBotOrder(
+                  reversalDir,
+                  tickNow,
+                  (analysis.trade_params as any)?.swing_low ?? analysis.support,
+                  (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
+                  (analysis.trade_params as any)?.atr,
+                  `AI Autopilot Scalp Reversal to ${reversalDir}`
+                );
+              }
             }
           } else if (hitExhaustionInProfit) {
             setAiCurrentCommand({
