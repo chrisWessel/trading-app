@@ -238,6 +238,7 @@ export default function AutonomousBotLiveWindow({
   const lastAutoActionMsRef = useRef<number>(0);
   const lastLogHeadlineRef = useRef<string>('');
   const failedDirectionLockoutRef = useRef<{ dir: 'BUY' | 'SELL'; untilMs: number; reason: string } | null>(null);
+  const structureBreakStreakRef = useRef<number>(0);
 
   useEffect(() => {
     activeTradeRef.current = activeTrade;
@@ -494,13 +495,22 @@ export default function AutonomousBotLiveWindow({
           atr,
         });
 
-        // Soft Structure SL sits right beyond the Swing Low/High (watched on candle close after 12s grace)
-        const maxSoftDollars = accountBalance <= 15 ? 0.75 : accountBalance <= 30 ? 1.25 : 1.80;
-        const softDist = isGold
-          ? Math.min(maxSoftDollars, Math.max(0.60, levels.slDistance * 0.45))
-          : Math.min(entryHint * 0.0015, Math.max(entryHint * 0.0006, levels.slDistance * 0.50));
+        // Soft Structure SL: anchor to actual Swing Low / Swing High (+ small ATR buffer) for real breathing room,
+        // bounded so it stays inside the hard broker SL guardrail.
+        const atrPad = atr && atr > 0 ? atr * 0.25 : isGold ? 0.40 : entryHint * 0.0003;
+        const rawSoftSl =
+          dir === 'BUY'
+            ? swingLow && swingLow > 0 && swingLow < entryHint
+              ? swingLow - atrPad
+              : entryHint - levels.slDistance * 0.75
+            : swingHigh && swingHigh > 0 && swingHigh > entryHint
+              ? swingHigh + atrPad
+              : entryHint + levels.slDistance * 0.75;
         const softSl = Number(
-          (dir === 'BUY' ? entryHint - softDist : entryHint + softDist).toFixed(precision)
+          (dir === 'BUY'
+            ? Math.max(levels.stopLoss, Math.min(entryHint - (isGold ? 0.50 : entryHint * 0.0005), rawSoftSl))
+            : Math.min(levels.stopLoss, Math.max(entryHint + (isGold ? 0.50 : entryHint * 0.0005), rawSoftSl))
+          ).toFixed(precision)
         );
         const beTrigger = Number(
           (dir === 'BUY'
@@ -1018,18 +1028,26 @@ export default function AutonomousBotLiveWindow({
           const catastrophicLossBreached = trade.floatingPnlDollars <= -maxAllowedLossDollars;
 
           // 2. CONFIRMED STRUCTURAL INVALIDATION (Beyond Soft Structure Stop):
-          // Triggers ONLY when price has genuinely crossed swing structure (softStructureSl) AND order flow confirms opposing direction.
-          // Never cuts on -$0.30 noise! Trades have space to breathe between Entry and Stop Loss.
-          const confirmedStructureBreak =
+          // Require 2 consecutive brain cycles (~7s) beyond softStructureSl with opposing order flow
+          // so single-tick wicks don't boot you out prematurely. Hard broker SL still triggers immediately.
+          const rawSoftBreak =
             !inGracePeriod &&
             ((trade.direction === 'BUY' &&
               engineDir === 'SELL' &&
               trade.currentPrice <= trade.softStructureSl) ||
               (trade.direction === 'SELL' &&
                 engineDir === 'BUY' &&
-                trade.currentPrice >= trade.softStructureSl) ||
-              (trade.direction === 'BUY' && trade.currentPrice <= trade.hardBrokerSl) ||
+                trade.currentPrice >= trade.softStructureSl));
+          if (rawSoftBreak) {
+            structureBreakStreakRef.current += 1;
+          } else {
+            structureBreakStreakRef.current = 0;
+          }
+          const hardSlHit =
+            !inGracePeriod &&
+            ((trade.direction === 'BUY' && trade.currentPrice <= trade.hardBrokerSl) ||
               (trade.direction === 'SELL' && trade.currentPrice >= trade.hardBrokerSl));
+          const confirmedStructureBreak = structureBreakStreakRef.current >= 2 || hardSlHit;
 
           if (hitExhaustionInProfit) {
             setAiCurrentCommand({
