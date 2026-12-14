@@ -35,6 +35,13 @@ import {
   calculateRiskBasedLevels,
   type SMCPrinciplesSummary,
 } from '@/lib/browserFallbackEngine';
+import {
+  type BotMode,
+  createInitialBotGuardState,
+  canEnterScalp,
+  recordTradeClosed,
+  canEnterReversal,
+} from '@/lib/botStateGuard';
 
 const MT5_LOCAL_TOKEN =
   'wessignal_mt5_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a';
@@ -241,6 +248,10 @@ export default function AutonomousBotLiveWindow({
   const lastLogHeadlineRef = useRef<string>('');
   const failedDirectionLockoutRef = useRef<{ dir: 'BUY' | 'SELL'; untilMs: number; reason: string } | null>(null);
   const structureBreakStreakRef = useRef<number>(0);
+  const botGuardStateRef = useRef(createInitialBotGuardState());
+  const latestClosedBarTsRef = useRef<number>(0);
+  const currentSwingExtremeRef = useRef<number>(0);
+  const activeModeRef = useRef<BotMode>('SCALP');
 
   useEffect(() => {
     activeTradeRef.current = activeTrade;
@@ -711,6 +722,15 @@ export default function AutonomousBotLiveWindow({
           setActiveTrade(null);
           playBeep(pnl >= 0 ? 960 : 480, pnl < 0);
 
+          recordTradeClosed({
+            state: botGuardStateRef.current,
+            mode: activeModeRef.current,
+            side: current.direction,
+            pnlUsd: pnl,
+            closedBarTs: latestClosedBarTsRef.current || null,
+            swingExtreme: currentSwingExtremeRef.current || null,
+          });
+
           if (reason === 'STOP_REVERSE') {
             // Immediate eligibility to catch the new reversed trend direction
             lastAutoEntryMsRef.current = 0;
@@ -895,6 +915,13 @@ export default function AutonomousBotLiveWindow({
           (analysis as any)?.smc_principles || (analysis.trade_params as any)?.smc_principles || null;
         const engineDir: 'BUY' | 'SELL' =
           String(analysis.signal_type || '').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+
+        const lastClosedBarForGuard = bars.length >= 2 ? bars[bars.length - 2] : bars[bars.length - 1];
+        latestClosedBarTsRef.current = Number((lastClosedBarForGuard as any)?.time || bars.length);
+        currentSwingExtremeRef.current =
+          engineDir === 'BUY'
+            ? Number((analysis.trade_params as any)?.swing_high ?? analysis.resistance ?? tickNow)
+            : Number((analysis.trade_params as any)?.swing_low ?? analysis.support ?? tickNow);
 
         setLivePrice(tickNow);
         setSignalDirection(engineDir);
@@ -1243,15 +1270,16 @@ export default function AutonomousBotLiveWindow({
                 'STOP_REVERSE',
                 `Emergency circuit breaker: Loss -$${Math.abs(trade.floatingPnlDollars).toFixed(2)} exceeded safety limit -$${maxAllowedLossDollars.toFixed(2)}.`
               );
-              // Instant Reversal if Autopilot is ON and live order flow confirms the opposing direction
-              if (autopilotRef.current && engineDir === reversalDir) {
+              // Controlled Reversal: only flip immediately in Scalp mode; in Trend mode, wait for confirmed sweep + structure shift
+              if (scalpHarvesterRef.current && autopilotRef.current && engineDir === reversalDir) {
+                activeModeRef.current = 'SCALP';
                 await executeBotOrder(
                   reversalDir,
                   tickNow,
                   (analysis.trade_params as any)?.swing_low ?? analysis.support,
                   (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
                   (analysis.trade_params as any)?.atr,
-                  `AI Autopilot Instant Reversal to ${reversalDir} (Circuit Breaker Flip)`
+                  `[SCALP] Instant Reversal to ${reversalDir} (Circuit Breaker Flip)`
                 );
               }
             }
@@ -1335,18 +1363,84 @@ export default function AutonomousBotLiveWindow({
               !activeTradeRef.current &&
               mt5Positions.length === 0 &&
               (!workerGoalEnabled || dailyProfitTarget <= 0 || sessionRealizedPnl < dailyProfitTarget) &&
-              (analysis.probability || 90) >= 90 &&
-              nowMs - lastAutoEntryMsRef.current >= 60000
+              (analysis.probability || 90) >= 90
             ) {
-              lastAutoEntryMsRef.current = nowMs;
-              await executeBotOrder(
-                engineDir,
-                tickNow,
-                (analysis.trade_params as any)?.swing_low ?? analysis.support,
-                (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
-                (analysis.trade_params as any)?.atr,
-                `AI Autopilot ${analysis.probability}% SMC/FVG Confluence (${smc?.structureLabel || timeframe})`
-              );
+              const isGoldSym = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
+              if (botGuardStateRef.current.lastTrendSlSide && !scalpHarvesterRef.current) {
+                const sweepOk =
+                  smc?.structureState === 'LIQUIDITY_SWEEP_BUY' ||
+                  smc?.structureState === 'LIQUIDITY_SWEEP_SELL';
+                const shiftOk =
+                  smc?.structureState === 'CHOCH_BULLISH_REVERSAL' ||
+                  smc?.structureState === 'CHOCH_BEARISH_REVERSAL' ||
+                  sweepOk;
+                const revCheck = canEnterReversal({
+                  state: botGuardStateRef.current,
+                  isGold: isGoldSym,
+                  liquiditySweepConfirmed: Boolean(sweepOk),
+                  structureShiftConfirmed: Boolean(shiftOk),
+                  nowMs,
+                });
+                if (!revCheck.allowed || !revCheck.reversalSide) {
+                  setAiCurrentCommand({
+                    badge: 'SCANNING ENTRY',
+                    color: 'amber',
+                    title: `⏳ ${revCheck.reason}`,
+                    explanation: `Waiting for confirmed liquidity sweep + structure shift before attempting reversal.`,
+                  });
+                } else {
+                  botGuardStateRef.current.reversalAttemptsUsed += 1;
+                  activeModeRef.current = 'REVERSAL';
+                  lastAutoEntryMsRef.current = nowMs;
+                  await executeBotOrder(
+                    revCheck.reversalSide,
+                    tickNow,
+                    (analysis.trade_params as any)?.swing_low ?? analysis.support,
+                    (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
+                    (analysis.trade_params as any)?.atr,
+                    `[REVERSAL] Confirmed Sweep+Shift to ${revCheck.reversalSide} (${analysis.probability}%)`
+                  );
+                }
+              } else if (scalpHarvesterRef.current) {
+                const scalpCheck = canEnterScalp({
+                  state: botGuardStateRef.current,
+                  side: engineDir,
+                  isGold: isGoldSym,
+                  latestClosedBarTs: latestClosedBarTsRef.current,
+                  currentSwingExtreme: currentSwingExtremeRef.current,
+                  nowMs,
+                });
+                if (!scalpCheck.allowed) {
+                  setAiCurrentCommand({
+                    badge: 'SCANNING ENTRY',
+                    color: 'amber',
+                    title: `⏳ ${scalpCheck.reason}`,
+                    explanation: `State-aware Scalp guardrail active to prevent re-entering noise.`,
+                  });
+                } else {
+                  activeModeRef.current = 'SCALP';
+                  lastAutoEntryMsRef.current = nowMs;
+                  await executeBotOrder(
+                    engineDir,
+                    tickNow,
+                    (analysis.trade_params as any)?.swing_low ?? analysis.support,
+                    (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
+                    (analysis.trade_params as any)?.atr,
+                    `[SCALP] AI Autopilot ${analysis.probability}% SMC/FVG (${smc?.structureLabel || timeframe})`
+                  );
+                }
+              } else if (nowMs - lastAutoEntryMsRef.current >= 60000) {
+                activeModeRef.current = 'TREND';
+                lastAutoEntryMsRef.current = nowMs;
+                await executeBotOrder(
+                  engineDir,
+                  tickNow,
+                  (analysis.trade_params as any)?.swing_low ?? analysis.support,
+                  (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
+                  (analysis.trade_params as any)?.atr,
+                  `[TREND] AI Autopilot ${analysis.probability}% SMC/FVG (${smc?.structureLabel || timeframe})`
+                );
+              }
             }
           }
         }
