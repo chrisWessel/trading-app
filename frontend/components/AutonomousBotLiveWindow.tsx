@@ -1017,13 +1017,12 @@ export default function AutonomousBotLiveWindow({
               (trade.direction === 'SELL' &&
                 trade.currentPrice <= trade.breakevenTriggerPrice));
 
-          // 1. SMALL-ACCOUNT PROPORTIONAL CATASTROPHIC CIRCUIT BREAKER:
-          // Strictly proportional to account size:
-          // On a $10.22 account: max allowed loss is capped at $0.95 (under 10% of account, NEVER $2.20!)
-          // On a $40 account: max allowed loss is capped at $1.50
-          const maxAllowedLossDollars = Math.min(
-            accountBalance <= 15 ? 0.95 : accountBalance <= 30 ? 1.50 : 2.50,
-            Math.max(0.75, accountBalance * (riskPercent / 100) * 1.5)
+          // 1. TRUE CATASTROPHIC ACCOUNT CIRCUIT BREAKER:
+          // Only triggers as a last-resort account-protection backstop (15% of account balance, min $3.00)
+          // so normal mid-candle pullbacks toward your Swing SL / Hard Broker SL are NOT cut prematurely at -$2.50!
+          const maxAllowedLossDollars = Math.max(
+            3.0,
+            Number((accountBalance * 0.15).toFixed(2))
           );
           const catastrophicLossBreached = trade.floatingPnlDollars <= -maxAllowedLossDollars;
 
