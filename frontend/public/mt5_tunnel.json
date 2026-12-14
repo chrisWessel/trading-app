@@ -1,11 +1,11 @@
 {
-  "tunnel_url": "https://safari-bean-fuji-qualifications.trycloudflare.com",
-  "webhook_url": "https://safari-bean-fuji-qualifications.trycloudflare.com/webhook/mt5",
-  "health_url": "https://safari-bean-fuji-qualifications.trycloudflare.com/health",
+  "tunnel_url": "https://eds-insurance-lime-viewer.trycloudflare.com",
+  "webhook_url": "https://eds-insurance-lime-viewer.trycloudflare.com/webhook/mt5",
+  "health_url": "https://eds-insurance-lime-viewer.trycloudflare.com/health",
   "port": 8001,
-  "updated_at_utc": "2026-12-14T11:58:09.232287+00:00",
-  "mt5_connected": true,
-  "mt5_terminal_name": "MetaTrader 5 EXNESS",
-  "mt5_account_login": 223995620,
-  "mt5_account_server": "Exness-MT5Real30"
+  "updated_at_utc": "2026-12-14T17:24:23.845594+00:00",
+  "mt5_connected": false,
+  "mt5_terminal_name": null,
+  "mt5_account_login": null,
+  "mt5_account_server": null
 }
