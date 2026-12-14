@@ -1027,27 +1027,25 @@ export default function AutonomousBotLiveWindow({
           );
           const catastrophicLossBreached = trade.floatingPnlDollars <= -maxAllowedLossDollars;
 
-          // 2. CONFIRMED STRUCTURAL INVALIDATION (Beyond Soft Structure Stop):
-          // Require 2 consecutive brain cycles (~7s) beyond softStructureSl with opposing order flow
-          // so single-tick wicks don't boot you out prematurely. Hard broker SL still triggers immediately.
-          const rawSoftBreak =
+          // 2. CONFIRMED STRUCTURAL INVALIDATION (Candle-Close Only):
+          // Only trigger softStructureSl when a COMPLETED candle (bars[bars.length - 2]) has actually closed
+          // beyond softStructureSl with opposing order flow. Never boot out mid-candle on an unfinished wick!
+          const lastClosedBar = bars.length >= 2 ? bars[bars.length - 2] : null;
+          const closedPrice = lastClosedBar ? Number((lastClosedBar as any).close) : null;
+          const closedSoftBreak =
             !inGracePeriod &&
+            closedPrice !== null &&
             ((trade.direction === 'BUY' &&
               engineDir === 'SELL' &&
-              trade.currentPrice <= trade.softStructureSl) ||
+              closedPrice <= trade.softStructureSl) ||
               (trade.direction === 'SELL' &&
                 engineDir === 'BUY' &&
-                trade.currentPrice >= trade.softStructureSl));
-          if (rawSoftBreak) {
-            structureBreakStreakRef.current += 1;
-          } else {
-            structureBreakStreakRef.current = 0;
-          }
+                closedPrice >= trade.softStructureSl));
           const hardSlHit =
             !inGracePeriod &&
             ((trade.direction === 'BUY' && trade.currentPrice <= trade.hardBrokerSl) ||
               (trade.direction === 'SELL' && trade.currentPrice >= trade.hardBrokerSl));
-          const confirmedStructureBreak = structureBreakStreakRef.current >= 2 || hardSlHit;
+          const confirmedStructureBreak = closedSoftBreak || hardSlHit;
 
           if (hitExhaustionInProfit) {
             setAiCurrentCommand({
