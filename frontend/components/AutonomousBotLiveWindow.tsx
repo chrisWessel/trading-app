@@ -421,7 +421,9 @@ export default function AutonomousBotLiveWindow({
     const onLiveParams = (e: Event) => {
       const d = (e as CustomEvent)?.detail;
       if (!d) return;
-      if (d.direction === 'BUY' || d.direction === 'SELL') setSignalDirection(d.direction);
+      if (typeof d.direction === 'string' && d.direction.trim()) {
+        setSignalDirection(d.direction.toUpperCase().includes('SELL') ? 'SELL' : 'BUY');
+      }
       if (typeof d.accountBalance === 'number' && d.accountBalance > 0) setAccountBalance(d.accountBalance);
       if (typeof d.lotSize === 'number' && d.lotSize > 0) setLotSize(d.lotSize);
       if (typeof d.riskPercent === 'number' && d.riskPercent > 0) setRiskPercent(d.riskPercent);
@@ -861,7 +863,7 @@ export default function AutonomousBotLiveWindow({
         const smc: SMCPrinciplesSummary | null =
           (analysis as any)?.smc_principles || (analysis.trade_params as any)?.smc_principles || null;
         const engineDir: 'BUY' | 'SELL' =
-          analysis.signal_type === 'SELL/SHORT' ? 'SELL' : 'BUY';
+          String(analysis.signal_type || '').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
 
         setLivePrice(tickNow);
         setSignalDirection(engineDir);
