@@ -1105,10 +1105,10 @@ export default function AutonomousBotLiveWindow({
             if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 3500) {
               lastAutoActionMsRef.current = nowMs;
 
-              // Lock out the failed direction for 3 minutes to strictly prevent re-entering the losing direction
+              // Lock out the failed direction for 30 seconds to prevent same-tick re-entry loops while staying fast
               failedDirectionLockoutRef.current = {
                 dir: failedDir,
-                untilMs: nowMs + 180000,
+                untilMs: nowMs + 30000,
                 reason: `Structure broke against ${failedDir} on CHoCH.`,
               };
 
@@ -1143,7 +1143,7 @@ export default function AutonomousBotLiveWindow({
               lastAutoActionMsRef.current = nowMs;
               failedDirectionLockoutRef.current = {
                 dir: failedDir,
-                untilMs: nowMs + 180000,
+                untilMs: nowMs + 30000,
                 reason: `Emergency stop loss breached on ${failedDir}.`,
               };
               await closeActiveBotTrade(
