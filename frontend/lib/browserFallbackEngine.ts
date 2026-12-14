@@ -1130,18 +1130,17 @@ export function computeBrowserSignalAnalysis(
       (prevIsBuy && latestPrice <= prevLock.stopLoss) ||
       (!prevIsBuy && latestPrice >= prevLock.stopLoss);
 
-    // Genuine Structural Reversal (CHoCH):
-    // Requires a completed candle close beyond previous swing structure + dominant institutional score (>= 35)
-    // Intra-candle wicks or single-candle spikes NEVER trigger structural reversal!
+    // Genuine Structural Reversal (CHoCH) OR Strong Opposing Institutional Impulse:
+    // Break the pin if a completed candle closes beyond swing structure OR if a strong opposing impulse/score flips the trend.
     const confirmedCHoCHReversal =
       (prevIsBuy &&
         !rawIsBuy &&
-        prevBar.close < recentSwingLow &&
-        (bearPoints - bullPoints >= 35 || smc.trendExhaustion.action === 'TAKE_PROFIT_AND_SELL')) ||
+        ((prevBar.close < recentSwingLow && (bearPoints - bullPoints >= 25 || smc.trendExhaustion.action === 'TAKE_PROFIT_AND_SELL')) ||
+          bearPoints - bullPoints >= 35)) ||
       (!prevIsBuy &&
         rawIsBuy &&
-        prevBar.close > recentSwingHigh &&
-        (bullPoints - bearPoints >= 35 || smc.trendExhaustion.action === 'TAKE_PROFIT_AND_BUY'));
+        ((prevBar.close > recentSwingHigh && (bullPoints - bearPoints >= 25 || smc.trendExhaustion.action === 'TAKE_PROFIT_AND_BUY')) ||
+          bullPoints - bearPoints >= 35));
 
     const tp1Reached =
       (prevIsBuy && latestPrice >= prevLock.tp1) ||
