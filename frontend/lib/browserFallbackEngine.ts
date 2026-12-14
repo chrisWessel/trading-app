@@ -823,12 +823,16 @@ export function detectFairValueGapsAndSMC(
   } else if (posPct >= 65 && liveBearish && prevBar.close < prevBar.open) {
     structureState = 'CHOCH_BEARISH_REVERSAL';
     structureLabel = `Bearish CHoCH + Supply FVG Rejection ($${activeBearFvg.bottom.toFixed(prec)}–$${activeBearFvg.top.toFixed(prec)})`;
-  } else if (latestPrice >= equilibrium && liveBullish) {
+  } else if (latestPrice >= equilibrium) {
     structureState = 'BOS_BULLISH';
-    structureLabel = `Bullish BOS Continuation toward $${rangeHigh.toFixed(prec)} BSL`;
+    structureLabel = liveBullish
+      ? `Bullish BOS Continuation toward $${rangeHigh.toFixed(prec)} BSL`
+      : `Bullish Structure Pullback above Equilibrium (Targeting $${rangeHigh.toFixed(prec)} BSL)`;
   } else {
     structureState = 'BOS_BEARISH';
-    structureLabel = `Bearish BOS Continuation toward $${rangeLow.toFixed(prec)} SSL`;
+    structureLabel = liveBearish
+      ? `Bearish BOS Continuation toward $${rangeLow.toFixed(prec)} SSL`
+      : `Bearish Structure Pullback below Equilibrium (Targeting $${rangeLow.toFixed(prec)} SSL)`;
   }
 
   // 5. Trend Exhaustion & Reversal Point Engine ("if a trend reaches a certain point we should sell or buy")
