@@ -159,13 +159,24 @@ export function recordTradeClosed(params: {
     state.lastScalpSide = side;
     state.lastScalpBarTs = closedBarTs;
     state.lastScalpSwingRef = swingExtreme;
+    // Clear any stale trend-reversal lock when trading in SCALP mode
+    state.lastTrendSlSide = null;
+    state.reversalAttemptsUsed = 0;
+    state.awaitingNewStructureReset = false;
   } else if (mode === 'TREND' && pnlUsd < 0) {
     state.lastTrendSlMs = nowMs;
     state.lastTrendSlSide = side;
     state.reversalAttemptsUsed = 0;
     state.awaitingNewStructureReset = false;
-  } else if (mode === 'REVERSAL' && pnlUsd < 0) {
-    state.awaitingNewStructureReset = true;
+  } else if (mode === 'REVERSAL') {
+    // Reversal finished: clear lastTrendSlSide so normal TREND scanning resumes immediately
+    state.lastTrendSlSide = null;
+    state.reversalAttemptsUsed = 0;
+    state.awaitingNewStructureReset = pnlUsd < 0;
+  } else if (pnlUsd >= 0) {
+    state.lastTrendSlSide = null;
+    state.reversalAttemptsUsed = 0;
+    state.awaitingNewStructureReset = false;
   }
 }
 
