@@ -1058,12 +1058,15 @@ export default function AutonomousBotLiveWindow({
               smc?.trendExhaustion.action === 'TAKE_PROFIT_AND_SELL') ||
               (trade.direction === 'SELL' &&
                 smc?.trendExhaustion.action === 'TAKE_PROFIT_AND_BUY'));
+          const lotScale = Math.max(1, trade.volume / 0.01);
+          const earlyProfitLockDollars = Number((2.0 * lotScale).toFixed(2));
           const hitBreakevenTrigger =
             !trade.breakevenLocked &&
             ((trade.direction === 'BUY' &&
               trade.currentPrice >= trade.breakevenTriggerPrice) ||
               (trade.direction === 'SELL' &&
-                trade.currentPrice <= trade.breakevenTriggerPrice));
+                trade.currentPrice <= trade.breakevenTriggerPrice) ||
+              trade.floatingPnlDollars >= earlyProfitLockDollars);
 
           // 1. TRUE CATASTROPHIC ACCOUNT CIRCUIT BREAKER:
           // Only triggers as a last-resort account-protection backstop (15% of account balance, min $3.00)
