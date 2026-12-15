@@ -2506,6 +2506,32 @@ export default function AutonomousBotLiveWindow({
                 <button
                   type="button"
                   disabled={isExecutingAction}
+                  onClick={async () => {
+                    await closeActiveBotTrade(
+                      'TAKE_PROFIT',
+                      'User clicked HARVEST & NEW TRADE to bank profit and immediately enter a fresh trade.'
+                    );
+                    botGuardStateRef.current.lastScalpCloseMs = 0;
+                    botGuardStateRef.current.lastTrendSlSide = null;
+                    lastAutoEntryMsRef.current = 0;
+                    await executeBotOrder(
+                      signalDirection,
+                      livePrice,
+                      smcSummary?.bullishOrderBlock.low,
+                      smcSummary?.bearishOrderBlock.high,
+                      undefined,
+                      `Manual Harvest & New ${signalDirection} Entry`
+                    );
+                  }}
+                  className="py-2.5 px-3 bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-[11px] font-black rounded-xl border border-teal-300 shadow flex items-center justify-center gap-1.5"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>HARVEST &amp; NEW TRADE</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isExecutingAction}
                   onClick={() =>
                     closeActiveBotTrade(
                       'HUMAN_INTERVENE',
