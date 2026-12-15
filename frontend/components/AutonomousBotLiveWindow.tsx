@@ -1093,11 +1093,16 @@ export default function AutonomousBotLiveWindow({
               (trade.direction === 'SELL' &&
                 engineDir === 'BUY' &&
                 closedPrice >= trade.softStructureSl));
+          // Also exit & reverse if the main SMC engine/notification has officially flipped sides
+          const engineFlippedSides =
+            !inGracePeriod &&
+            ((trade.direction === 'BUY' && engineDir === 'SELL') ||
+              (trade.direction === 'SELL' && engineDir === 'BUY'));
           const hardSlHit =
             !inGracePeriod &&
             ((trade.direction === 'BUY' && trade.currentPrice <= trade.hardBrokerSl) ||
               (trade.direction === 'SELL' && trade.currentPrice >= trade.hardBrokerSl));
-          const confirmedStructureBreak = closedSoftBreak || hardSlHit;
+          const confirmedStructureBreak = closedSoftBreak || engineFlippedSides || hardSlHit;
 
           const scalpTargetDollars = 1.00;
           const hitScalpHarvest =
