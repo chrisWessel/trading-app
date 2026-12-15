@@ -536,10 +536,10 @@ export default function AutonomousBotLiveWindow({
           ).toFixed(precision)
         );
 
-        // In Scalp Harvester mode, compute exact broker TP ($3.00 Gold / $2.40 Forex) and SL ($1.50)
-        // for a positive 2:1 reward-to-risk executed directly by MT5 (zero browser polling lag).
+        // In Scalp Harvester mode, compute exact broker TP ($1.00) and SL ($1.50)
+        // so MT5 executes them at the exact millisecond price touches them (zero browser polling lag).
         const contractMult = getContractMultiplier(symbol);
-        const scalpTpDollars = isGold ? 3.00 : 2.40;
+        const scalpTpDollars = 1.00;
         const scalpSlDollars = 1.50;
         const scalpTpDist = scalpTpDollars / Math.max(0.01 * contractMult, effectiveLotSize * contractMult);
         const scalpSlDist = scalpSlDollars / Math.max(0.01 * contractMult, effectiveLotSize * contractMult);
@@ -1097,10 +1097,7 @@ export default function AutonomousBotLiveWindow({
               (trade.direction === 'SELL' && trade.currentPrice >= trade.hardBrokerSl));
           const confirmedStructureBreak = closedSoftBreak || hardSlHit;
 
-          const isGoldTrade =
-            trade.symbol.toUpperCase().includes('XAU') ||
-            trade.symbol.toUpperCase().includes('GOLD');
-          const scalpTargetDollars = isGoldTrade ? 3.00 : 2.40;
+          const scalpTargetDollars = 1.00;
           const hitScalpHarvest =
             scalpHarvesterRef.current && trade.floatingPnlDollars >= scalpTargetDollars;
           const hitScalpStop =
@@ -1745,7 +1742,7 @@ export default function AutonomousBotLiveWindow({
                     }`}
                     title="Toggle between Micro-Scalp Harvester ($1.50 quick bank) and Trend Runner (trailing stop)"
                   >
-                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$3 / -$1.50)' : '🚀 Trend Runner'}
+                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$1 / -$1.50)' : '🚀 Trend Runner'}
                   </button>
                 </div>
               </div>
