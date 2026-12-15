@@ -3,7 +3,7 @@
   "webhook_url": "https://williams-hosted-construction-techrepublic.trycloudflare.com/webhook/mt5",
   "health_url": "https://williams-hosted-construction-techrepublic.trycloudflare.com/health",
   "port": 8001,
-  "updated_at_utc": "2026-12-15T04:56:18.609980+00:00",
+  "updated_at_utc": "2026-12-15T04:58:04.240015+00:00",
   "mt5_connected": true,
   "mt5_terminal_name": "MetaTrader 5 EXNESS",
   "mt5_account_login": 486468556,
