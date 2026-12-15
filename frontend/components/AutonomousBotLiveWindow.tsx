@@ -536,17 +536,13 @@ export default function AutonomousBotLiveWindow({
           ).toFixed(precision)
         );
 
-        // In Scalp Harvester mode, compute exact broker TP ($1.00) and SL ($1.50)
-        // so MT5 executes them at the exact millisecond price touches them (zero browser polling lag).
+        // In Scalp Harvester mode, set exact broker TP ($1.00) for fast cash harvesting,
+        // while keeping the normal structural Stop Loss (levels.stopLoss) so trades have room to breathe without panic stops!
         const contractMult = getContractMultiplier(symbol);
         const scalpTpDollars = 1.00;
-        const scalpSlDollars = 1.50;
         const scalpTpDist = scalpTpDollars / Math.max(0.01 * contractMult, effectiveLotSize * contractMult);
-        const scalpSlDist = scalpSlDollars / Math.max(0.01 * contractMult, effectiveLotSize * contractMult);
 
-        const orderSl = scalpHarvesterRef.current
-          ? Number((dir === 'BUY' ? entryHint - scalpSlDist : entryHint + scalpSlDist).toFixed(precision))
-          : levels.stopLoss;
+        const orderSl = levels.stopLoss;
         const orderTp = scalpHarvesterRef.current
           ? Number((dir === 'BUY' ? entryHint + scalpTpDist : entryHint - scalpTpDist).toFixed(precision))
           : levels.tp1;
@@ -1100,8 +1096,6 @@ export default function AutonomousBotLiveWindow({
           const scalpTargetDollars = 1.00;
           const hitScalpHarvest =
             scalpHarvesterRef.current && trade.floatingPnlDollars >= scalpTargetDollars;
-          const hitScalpStop =
-            scalpHarvesterRef.current && trade.floatingPnlDollars <= -1.50;
 
           if (hitScalpHarvest) {
             setAiCurrentCommand({
@@ -1117,37 +1111,6 @@ export default function AutonomousBotLiveWindow({
                 `Scalp Harvester banked +$${trade.floatingPnlDollars.toFixed(2)} at $${trade.currentPrice.toFixed(precision)}.`
               );
               lastAutoEntryMsRef.current = 0; // Fast re-entry eligibility
-            }
-          } else if (hitScalpStop) {
-            const failedDir = trade.direction;
-            const reversalDir: 'BUY' | 'SELL' = failedDir === 'BUY' ? 'SELL' : 'BUY';
-            setAiCurrentCommand({
-              badge: 'STOP & EXIT NOW',
-              color: 'rose',
-              title: `⚡ SCALP STOP (-$${Math.abs(trade.floatingPnlDollars).toFixed(2)}): Checking Reversal`,
-              explanation: `Scalp Harvester -$2.50 loss limit hit. Closing ${failedDir} immediately and checking where momentum is going!`,
-            });
-            if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 1000) {
-              lastAutoActionMsRef.current = nowMs;
-              failedDirectionLockoutRef.current = {
-                dir: failedDir,
-                untilMs: nowMs + 30000,
-                reason: `Scalp Harvester -$2.50 stop hit on ${failedDir}.`,
-              };
-              await closeActiveBotTrade(
-                'STOP_REVERSE',
-                `Scalp Harvester -$2.50 stop hit (-$${Math.abs(trade.floatingPnlDollars).toFixed(2)}).`
-              );
-              if (autopilotRef.current && engineDir === reversalDir) {
-                await executeBotOrder(
-                  reversalDir,
-                  tickNow,
-                  (analysis.trade_params as any)?.swing_low ?? analysis.support,
-                  (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
-                  (analysis.trade_params as any)?.atr,
-                  `AI Autopilot Scalp Reversal to ${reversalDir}`
-                );
-              }
             }
           } else if (hitExhaustionInProfit) {
             setAiCurrentCommand({
@@ -1742,7 +1705,7 @@ export default function AutonomousBotLiveWindow({
                     }`}
                     title="Toggle between Micro-Scalp Harvester ($1.50 quick bank) and Trend Runner (trailing stop)"
                   >
-                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$1 / -$1.50)' : '🚀 Trend Runner'}
+                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$1 TP / Structural SL)' : '🚀 Trend Runner'}
                   </button>
                 </div>
               </div>
