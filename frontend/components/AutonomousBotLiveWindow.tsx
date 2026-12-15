@@ -490,10 +490,16 @@ export default function AutonomousBotLiveWindow({
           const maxLotsByMargin = Math.floor((accountBalance * 0.25) / marginPer01) * 0.01;
           const maxSafeTierLot = accountBalance < 50 ? 0.02 : accountBalance < 100 ? 0.03 : 0.05;
           const confidenceMult = signalConfidence >= 94 ? 1.0 : signalConfidence >= 90 ? 0.75 : 0.5;
+          // Check if live SMC trend structure is aligned with our trade direction
+          const st = smcSummary?.structureState || '';
+          const trendAligned =
+            (dir === 'BUY' && (st === 'BOS_BULLISH' || st === 'LIQUIDITY_SWEEP_BUY' || st === 'CHOCH_BULLISH_REVERSAL')) ||
+            (dir === 'SELL' && (st === 'BOS_BEARISH' || st === 'LIQUIDITY_SWEEP_SELL' || st === 'CHOCH_BEARISH_REVERSAL'));
+          const trendMult = trendAligned && !smcSummary?.trendExhaustion?.exhausted ? 1.0 : 0.5;
           const targetLot = Number(
             Math.max(
               lotSize,
-              Math.min(maxLotsByMargin, maxSafeTierLot, (accountBalance / 35) * 0.01 * confidenceMult)
+              Math.min(maxLotsByMargin, maxSafeTierLot, (accountBalance / 35) * 0.01 * confidenceMult * trendMult)
             ).toFixed(2)
           );
           return Math.max(0.01, targetLot);
