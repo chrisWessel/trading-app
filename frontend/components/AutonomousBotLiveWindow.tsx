@@ -542,16 +542,9 @@ export default function AutonomousBotLiveWindow({
           ).toFixed(precision)
         );
 
-        // In Scalp Harvester mode, set exact broker TP ($1.00) for fast cash harvesting,
-        // while keeping the normal structural Stop Loss (levels.stopLoss) so trades have room to breathe without panic stops!
-        const contractMult = getContractMultiplier(symbol);
-        const scalpTpDollars = 1.00;
-        const scalpTpDist = scalpTpDollars / Math.max(0.01 * contractMult, effectiveLotSize * contractMult);
-
+        // In Scalp Harvester mode, use structural TP1/SL so winners can run while trailing SL up by $0.50 per $1.00 gained.
         const orderSl = levels.stopLoss;
-        const orderTp = scalpHarvesterRef.current
-          ? Number((dir === 'BUY' ? entryHint + scalpTpDist : entryHint - scalpTpDist).toFixed(precision))
-          : levels.tp1;
+        const orderTp = levels.tp1;
 
         const payload = {
           mode: 'place_order',
@@ -1104,25 +1097,91 @@ export default function AutonomousBotLiveWindow({
               (trade.direction === 'SELL' && trade.currentPrice >= trade.hardBrokerSl));
           const confirmedStructureBreak = closedSoftBreak || engineFlippedSides || hardSlHit;
 
-          const scalpTargetDollars = 1.00;
-          const hitScalpHarvest =
-            scalpHarvesterRef.current && trade.floatingPnlDollars >= scalpTargetDollars;
+          const trendHarvestDollars = 1.00;
+          const hitTrendHarvest =
+            !scalpHarvesterRef.current && trade.floatingPnlDollars >= trendHarvestDollars;
 
-          if (hitScalpHarvest) {
+          // Scalp Harvester Trailing Ratchet: push SL up by +$0.50 for every $1.00 of profit!
+          const scalpMilestones = scalpHarvesterRef.current
+            ? Math.floor(trade.floatingPnlDollars)
+            : 0;
+          const targetLockDollars = scalpMilestones >= 1 ? scalpMilestones * 0.50 : 0;
+          const multForTrail = getContractMultiplier(trade.symbol);
+          const lockPriceOffset =
+            targetLockDollars / Math.max(0.01 * multForTrail, trade.volume * multForTrail);
+          const desiredRatchetSl =
+            scalpMilestones >= 1
+              ? Number(
+                  (trade.direction === 'BUY'
+                    ? trade.entryPrice + lockPriceOffset
+                    : trade.entryPrice - lockPriceOffset
+                  ).toFixed(precision)
+                )
+              : null;
+          const shouldRatchetSl =
+            desiredRatchetSl !== null &&
+            ((trade.direction === 'BUY' && desiredRatchetSl > trade.hardBrokerSl) ||
+              (trade.direction === 'SELL' && desiredRatchetSl < trade.hardBrokerSl));
+
+          if (hitTrendHarvest) {
             setAiCurrentCommand({
               badge: 'TAKE MONEY NOW',
               color: 'emerald',
-              title: `⚡ SCALP HARVEST: Banking +$${trade.floatingPnlDollars.toFixed(2)} Now!`,
-              explanation: `Micro-Scalp Harvester target (+$${scalpTargetDollars.toFixed(2)}) reached! Banking profit immediately and scanning for the next setup.`,
+              title: `💰 TREND HARVEST: Banking +$${trade.floatingPnlDollars.toFixed(2)} & Starting New Trade!`,
+              explanation: `Trend AI reached +$${trendHarvestDollars.toFixed(2)} target! Banking profit now and scanning for the next trade.`,
             });
             if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 1000) {
               lastAutoActionMsRef.current = nowMs;
               await closeActiveBotTrade(
                 'TAKE_PROFIT',
-                `Scalp Harvester banked +$${trade.floatingPnlDollars.toFixed(2)} at $${trade.currentPrice.toFixed(precision)}.`
+                `Trend AI harvested +$${trade.floatingPnlDollars.toFixed(2)} at $${trade.currentPrice.toFixed(precision)}.`
               );
-              lastAutoEntryMsRef.current = 0; // Fast re-entry eligibility
+              lastAutoEntryMsRef.current = 0;
             }
+          } else if (shouldRatchetSl && desiredRatchetSl !== null) {
+            setActiveTrade((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    hardBrokerSl: desiredRatchetSl,
+                    softStructureSl: desiredRatchetSl,
+                    breakevenLocked: true,
+                  }
+                : null
+            );
+            if (trade.ticket) {
+              fetch('http://127.0.0.1:8001/bridge/modify-position', {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${MT5_LOCAL_TOKEN}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  ticket: trade.ticket,
+                  sl: desiredRatchetSl,
+                  tp: trade.tp1Price,
+                  move_to_breakeven: true,
+                }),
+              }).catch(() => {
+                fetch('/api/mt5', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    mode: 'modify_position',
+                    ticket: trade.ticket,
+                    sl: desiredRatchetSl,
+                    tp: trade.tp1Price,
+                    move_to_breakeven: true,
+                  }),
+                }).catch(() => {});
+              });
+            }
+            setAiCurrentCommand({
+              badge: 'LOCKING BREAKEVEN',
+              color: 'emerald',
+              title: `⚡ SCALP RATCHET: +$${scalpMilestones}.00 Hit → SL Pushed to +$${targetLockDollars.toFixed(2)} ($${desiredRatchetSl.toFixed(precision)})`,
+              explanation: `Harvest Scalper locked +$${targetLockDollars.toFixed(2)} profit on MT5! Letting trade run while protecting gains.`,
+            });
           } else if (hitExhaustionInProfit) {
             setAiCurrentCommand({
               badge: 'TAKE MONEY NOW',
