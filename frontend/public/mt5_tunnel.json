@@ -1,11 +1,11 @@
 {
-  "tunnel_url": "https://williams-hosted-construction-techrepublic.trycloudflare.com",
-  "webhook_url": "https://williams-hosted-construction-techrepublic.trycloudflare.com/webhook/mt5",
-  "health_url": "https://williams-hosted-construction-techrepublic.trycloudflare.com/health",
+  "tunnel_url": "https://present-southwest-colleague-francis.trycloudflare.com",
+  "webhook_url": "https://present-southwest-colleague-francis.trycloudflare.com/webhook/mt5",
+  "health_url": "https://present-southwest-colleague-francis.trycloudflare.com/health",
   "port": 8001,
-  "updated_at_utc": "2026-12-15T04:58:04.240015+00:00",
+  "updated_at_utc": "2026-12-16T09:25:30.552495+00:00",
   "mt5_connected": true,
   "mt5_terminal_name": "MetaTrader 5 EXNESS",
-  "mt5_account_login": 486468556,
-  "mt5_account_server": "Exness-MT5Trial10"
+  "mt5_account_login": 223995620,
+  "mt5_account_server": "Exness-MT5Real30"
 }
