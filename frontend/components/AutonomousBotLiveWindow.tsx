@@ -155,6 +155,8 @@ export default function AutonomousBotLiveWindow({
     return 7.59;
   });
   const [accountLeverage, setAccountLeverage] = useState<number>(400);
+  const [accountLogin, setAccountLogin] = useState<string>('');
+  const [accountServer, setAccountServer] = useState<string>('');
   const [liveMt5Equity, setLiveMt5Equity] = useState<number | null>(null);
   const [lotSize, setLotSize] = useState<number>(0.01);
   const [riskPercent, setRiskPercent] = useState<number>(2.0);
@@ -971,6 +973,12 @@ export default function AutonomousBotLiveWindow({
           }
           if (term?.account_leverage !== undefined && Number(term.account_leverage) > 0) {
             setAccountLeverage(Number(term.account_leverage));
+          }
+          if (term?.account_login !== undefined && term.account_login !== null && String(term.account_login).trim()) {
+            setAccountLogin(String(term.account_login));
+          }
+          if (term?.account_server !== undefined && term.account_server !== null) {
+            setAccountServer(String(term.account_server));
           }
         }
 
@@ -2199,7 +2207,14 @@ export default function AutonomousBotLiveWindow({
                       title="Open Exness Personal Area in your browser to change leverage in 2 clicks"
                     >
                       <ArrowUpRight className="w-3.5 h-3.5" />
-                      <span>Option A: Open Exness Account Settings (#223995620)</span>
+                      <span>
+                        Option A: Open Exness Account Settings
+                        {accountLogin
+                          ? ` (#${accountLogin}${
+                              /trial|demo/i.test(accountServer) ? ' · DEMO' : ''
+                            })`
+                          : ''}
+                      </span>
                     </a>
 
                     {/* Option B: 1-Click Symbol Switch to EUR/USD */}

@@ -1560,7 +1560,7 @@ export default function LiveSignalNotificationPanel({
                 <AlertTriangle className="w-3 h-3 text-rose-400" />
                 <span>2. Live Manual Trading Desk</span>
               </span>
-              <span className="text-[8.5px] text-rose-300/80 font-mono">Exness #{mt5BridgeState?.accountLogin || '223995620'}</span>
+              <span className="text-[8.5px] text-rose-300/80 font-mono">Exness #{mt5BridgeState?.accountLogin || '—'}</span>
             </div>
 
             {/* Small Account Gold Volatility Warning */}
@@ -1579,7 +1579,7 @@ export default function LiveSignalNotificationPanel({
                 </div>
                 <div className="text-[11px] font-mono text-slate-200 bg-black/60 p-2 rounded border border-rose-900/60 space-y-0.5">
                   <div>Action: <strong className={pendingTradeConfirm.dir === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}>{pendingTradeConfirm.dir} {lotSize} Lot {symbol}</strong></div>
-                  <div>Account: <strong>#{mt5BridgeState?.accountLogin || '223995620'}</strong> (Bal: ${accountBalance.toFixed(2)})</div>
+                  <div>Account: <strong>#{mt5BridgeState?.accountLogin || '—'}</strong> (Bal: ${accountBalance.toFixed(2)})</div>
                   <div>Stop Loss: <strong>${pendingTradeConfirm.sl.toFixed(precision)}</strong> · TP1: <strong>${pendingTradeConfirm.tp.toFixed(precision)}</strong></div>
                 </div>
                 <div className="grid grid-cols-2 gap-2 pt-0.5">
