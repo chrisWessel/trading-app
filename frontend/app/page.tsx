@@ -7,6 +7,7 @@ import TradingChart from '@/components/TradingChart';
 import type { ChartTabId } from '@/components/TradingChart';
 import TradingViewDirectChart from '@/components/TradingViewDirectChart';
 import PaperTradingPanel from '@/components/PaperTradingPanel';
+import TradingAcademyJournal from '@/components/TradingAcademyJournal';
 import OrderBookOBIGauge from '@/components/OrderBookOBIGauge';
 import SignalsStream from '@/components/SignalsStream';
 import LiveSignalNotificationPanel from '@/components/LiveSignalNotificationPanel';
@@ -17,7 +18,7 @@ import PositionSizingGuide from '@/components/PositionSizingGuide';
 import TrendCandlePanel from '@/components/TrendCandlePanel';
 import AITradingCopilotModal from '@/components/AITradingCopilotModal';
 import AutonomousBotLiveWindow from '@/components/AutonomousBotLiveWindow';
-import { Activity, ShieldCheck, Cpu, Radio, Coins, Search, Globe, Eye, Monitor, Calculator, Sparkles, Zap, Play, ArrowUpRight, ArrowDownRight, Square, XCircle, Bot, Bell, Server } from 'lucide-react';
+import { Activity, ShieldCheck, Cpu, Radio, Coins, Search, Globe, Eye, Monitor, Calculator, Sparkles, Zap, Play, ArrowUpRight, ArrowDownRight, Square, XCircle, Bot, Bell, Server, BarChart2 } from 'lucide-react';
 
 interface AssetOption {
   symbol: string;
@@ -533,7 +534,7 @@ export default function DashboardPage() {
     };
   }, [symbol, timeframe]);
 
-  const [workspaceTab, setWorkspaceTab] = useState<'terminal' | 'paperDesk'>('terminal');
+  const [workspaceTab, setWorkspaceTab] = useState<'terminal' | 'paperDesk' | 'academyJournal'>('terminal');
   const [activeChartTab, setActiveChartTab] = useState<ChartTabId>('live_signals');
 
   useEffect(() => {
@@ -653,6 +654,17 @@ export default function DashboardPage() {
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-300" />
               <span>📝 Paper Simulation Desk</span>
+            </button>
+            <button
+              onClick={() => setWorkspaceTab('academyJournal')}
+              className={`px-3 py-1.5 rounded-md font-bold transition flex items-center gap-1.5 ${
+                workspaceTab === 'academyJournal'
+                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/50'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <BarChart2 className="w-3.5 h-3.5 text-indigo-300" />
+              <span>🎓 Academy &amp; Journal</span>
             </button>
           </div>
 
@@ -1012,7 +1024,9 @@ export default function DashboardPage() {
 
         {/* RIGHT CONTENT COLUMN: Charts, Signals, Trading Panel & Orderbook (9 cols) */}
         <div className="lg:col-span-9 space-y-6">
-          {workspaceTab === 'terminal' ? (
+          {workspaceTab === 'academyJournal' ? (
+            <TradingAcademyJournal />
+          ) : workspaceTab === 'terminal' ? (
             /* TAB 1: MAIN TERMINAL VIEW (Full-Width Ultra Chart & Live Market Feed) */
             <>
               {/* Full-Width Chart & Signals Stream Area — Expands to full right edge */}

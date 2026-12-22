@@ -27,6 +27,7 @@ if str(BRIDGE_DIR) not in sys.path:
     sys.path.insert(0, str(BRIDGE_DIR))
 
 from config import settings  # noqa: E402
+from journal_db import JournalDatabase  # noqa: E402
 from schemas import WebhookOrderRequest, OrderExecutionResponse  # noqa: E402
 from mt5_client import bridge_client  # noqa: E402
 from tunnel_manager import (  # noqa: E402
@@ -349,6 +350,54 @@ def execute_webhook_signal(payload: WebhookOrderRequest):
     if result.status == "error":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
     return result
+
+
+# ============================================================================
+# DECOUPLED TRADING ACADEMY & JOURNAL ENDPOINTS (Strictly Read/Notes Only)
+# ============================================================================
+_journal_db = JournalDatabase()
+
+
+@app.get("/academy/overview")
+async def academy_overview(
+    mode: Optional[str] = None,
+    setup_tag: Optional[str] = None,
+    session_tag: Optional[str] = None,
+    regime: Optional[str] = None,
+    outcome: Optional[str] = None,
+):
+    return {
+        "lessons": _journal_db.list_lessons(),
+        "snapshots": _journal_db.list_trade_snapshots(
+            mode=mode,
+            setup_tag=setup_tag,
+            session_tag=session_tag,
+            regime=regime,
+            outcome=outcome,
+            limit=100,
+        ),
+        "notes": _journal_db.list_notes(),
+        "analytics": _journal_db.compute_analytics(),
+    }
+
+
+@app.post("/academy/notes")
+async def academy_save_note(body: dict = Body(...)):
+    ref_type = str(body.get("ref_type") or "daily")
+    ref_id = str(body.get("ref_id") or "default")
+    markdown_body = str(body.get("markdown_body") or "")
+    market_state = str(body.get("market_state") or "")
+    rule_adherence = str(body.get("rule_adherence") or "")
+    tomorrow_adjustment = str(body.get("tomorrow_adjustment") or "")
+    saved = _journal_db.upsert_note(
+        ref_type=ref_type,
+        ref_id=ref_id,
+        markdown_body=markdown_body,
+        market_state=market_state,
+        rule_adherence=rule_adherence,
+        tomorrow_adjustment=tomorrow_adjustment,
+    )
+    return {"status": "saved", "note": saved}
 
 
 if __name__ == "__main__":
