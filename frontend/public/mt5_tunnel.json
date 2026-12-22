@@ -1,9 +1,9 @@
 {
-  "tunnel_url": "https://computer-graphs-velocity-dates.trycloudflare.com",
-  "webhook_url": "https://computer-graphs-velocity-dates.trycloudflare.com/webhook/mt5",
-  "health_url": "https://computer-graphs-velocity-dates.trycloudflare.com/health",
+  "tunnel_url": "https://argument-implementing-magic-brush.trycloudflare.com",
+  "webhook_url": "https://argument-implementing-magic-brush.trycloudflare.com/webhook/mt5",
+  "health_url": "https://argument-implementing-magic-brush.trycloudflare.com/health",
   "port": 8001,
-  "updated_at_utc": "2026-12-22T08:57:39.537579+00:00",
+  "updated_at_utc": "2026-12-22T14:47:03.576266+00:00",
   "mt5_connected": true,
   "mt5_terminal_name": "MetaTrader 5 EXNESS",
   "mt5_account_login": 223995620,
