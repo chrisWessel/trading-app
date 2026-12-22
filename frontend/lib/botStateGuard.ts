@@ -19,7 +19,7 @@ export interface BotGuardConfig {
 export const DEFAULT_BOT_GUARD_CONFIG: BotGuardConfig = {
   scalpTpUsd: 3.0,
   scalpSlUsd: 1.75,
-  scalpWinCooldownSec: 10,
+  scalpWinCooldownSec: 3,
   scalpLossCooldownSec: 30,
   maxSpreadGold: 0.35, // $0.35 max spread on XAUUSD
   maxSpreadForex: 0.00035, // 3.5 pips max spread on Forex

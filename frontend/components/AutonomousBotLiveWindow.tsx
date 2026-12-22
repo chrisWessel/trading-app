@@ -1334,11 +1334,15 @@ export default function AutonomousBotLiveWindow({
           // Trend AI no longer scalps at $1.00 — it rides the HTF trend to real targets!
           const hitTrendHarvest = false;
 
-          // Scalp Harvester Trailing Ratchet: push SL up by +$0.50 for every $1.00 of profit!
+          // Scalp Harvester Trailing Ratchet: scale milestone & lock step by lot size
+          // ($1 -> +$0.50 on 0.01 lot; $5 -> +$2.50 on 0.05 lot) so price distance stays safe from broker stop-levels!
+          const ratchetLotScale = Math.max(1, trade.volume / 0.01);
+          const milestoneDollars = 1.00 * ratchetLotScale;
+          const lockStepDollars = 0.50 * ratchetLotScale;
           const scalpMilestones = scalpHarvesterRef.current
-            ? Math.floor(trade.floatingPnlDollars)
+            ? Math.floor(trade.floatingPnlDollars / milestoneDollars)
             : 0;
-          const targetLockDollars = scalpMilestones >= 1 ? scalpMilestones * 0.50 : 0;
+          const targetLockDollars = scalpMilestones >= 1 ? Number((scalpMilestones * lockStepDollars).toFixed(2)) : 0;
           const multForTrail = getContractMultiplier(trade.symbol);
           const lockPriceOffset =
             targetLockDollars / Math.max(0.01 * multForTrail, trade.volume * multForTrail);
@@ -1399,7 +1403,7 @@ export default function AutonomousBotLiveWindow({
             setAiCurrentCommand({
               badge: 'LOCKING BREAKEVEN',
               color: 'emerald',
-              title: `⚡ SCALP RATCHET: +$${scalpMilestones}.00 Hit → SL Pushed to +$${targetLockDollars.toFixed(2)} ($${desiredRatchetSl.toFixed(precision)})`,
+              title: `⚡ SCALP RATCHET: +$${(scalpMilestones * milestoneDollars).toFixed(2)} Hit → SL Pushed to +$${targetLockDollars.toFixed(2)} ($${desiredRatchetSl.toFixed(precision)})`,
               explanation: `Harvest Scalper locked +$${targetLockDollars.toFixed(2)} profit on MT5! Letting trade run while protecting gains.`,
             });
           } else if (hitExhaustionInProfit) {
@@ -1682,7 +1686,7 @@ export default function AutonomousBotLiveWindow({
                     `[SCALP] AI Autopilot ${analysis.probability}% SMC/FVG (${smc?.structureLabel || timeframe})`
                   );
                 }
-              } else if (nowMs - lastAutoEntryMsRef.current >= 15000) {
+              } else if (nowMs - lastAutoEntryMsRef.current >= 3000) {
                 // Trade directly on the currently selected timeframe following its live trend!
                 activeModeRef.current = 'TREND';
                 lastAutoEntryMsRef.current = nowMs;
@@ -2018,7 +2022,7 @@ export default function AutonomousBotLiveWindow({
                     }`}
                     title="Toggle between Trend AI (current timeframe trend + structural SL) and Scalp Harvester (ratchet trailing SL)"
                   >
-                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$0.50 SL Ratchet)' : `🧭 ${timeframe.toUpperCase()} Trend AI (Structural SL)`}
+                    {scalpHarvesterMode ? '⚡ Scalp Harvest (Lot-Scaled SL Ratchet)' : `🧭 ${timeframe.toUpperCase()} Trend AI (Structural SL)`}
                   </button>
                 </div>
               </div>
