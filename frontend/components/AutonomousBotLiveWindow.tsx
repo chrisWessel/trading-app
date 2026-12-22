@@ -282,6 +282,7 @@ export default function AutonomousBotLiveWindow({
   const lastAutoActionMsRef = useRef<number>(0);
   const lastLogHeadlineRef = useRef<string>('');
   const failedDirectionLockoutRef = useRef<{ dir: 'BUY' | 'SELL'; untilMs: number; reason: string } | null>(null);
+  const lastHarvestedDirRef = useRef<{ dir: 'BUY' | 'SELL'; ts: number } | null>(null);
   const structureBreakStreakRef = useRef<number>(0);
   const botGuardStateRef = useRef(createInitialBotGuardState());
   const latestClosedBarTsRef = useRef<number>(0);
@@ -810,6 +811,9 @@ export default function AutonomousBotLiveWindow({
             swingExtreme: currentSwingExtremeRef.current || null,
           });
 
+          if (reason === 'TAKE_PROFIT' || pnl >= 0) {
+            lastHarvestedDirRef.current = { dir: current.direction, ts: Date.now() };
+          }
           if (reason === 'STOP_REVERSE') {
             // Immediate eligibility to catch the new reversed trend direction
             lastAutoEntryMsRef.current = 0;
@@ -1276,14 +1280,14 @@ export default function AutonomousBotLiveWindow({
           const hitTp1 =
             (trade.direction === 'BUY' && trade.currentPrice >= trade.tp1Price) ||
             (trade.direction === 'SELL' && trade.currentPrice <= trade.tp1Price);
+          const isTrendModeActive = !scalpHarvesterRef.current;
+          const lotScale = Math.max(1, trade.volume / 0.01);
           const hitExhaustionInProfit =
-            trade.floatingPnlDollars >= 0.35 &&
+            trade.floatingPnlDollars >= Number((1.0 * lotScale).toFixed(2)) &&
             ((trade.direction === 'BUY' &&
               smc?.trendExhaustion.action === 'TAKE_PROFIT_AND_SELL') ||
               (trade.direction === 'SELL' &&
                 smc?.trendExhaustion.action === 'TAKE_PROFIT_AND_BUY'));
-          const isTrendModeActive = !scalpHarvesterRef.current;
-          const lotScale = Math.max(1, trade.volume / 0.01);
           const earlyProfitLockDollars = Number((2.0 * lotScale).toFixed(2));
           // In Trend Mode, do NOT lock breakeven prematurely on a tiny $2 fluctuation —
           // wait until price has genuinely moved >= 60% toward TP1!
@@ -1622,7 +1626,31 @@ export default function AutonomousBotLiveWindow({
               (!workerGoalEnabled || dailyProfitTarget <= 0 || sessionRealizedPnl < dailyProfitTarget) &&
               (analysis.probability || 80) >= 80
             ) {
-              const isGoldSym = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
+              // Post-Harvest Anti-Flip Guard:
+              // Harvesting a winning SELL (or BUY) does NOT mean the next trade is the opposite direction!
+              // Block an immediate flip within 120s unless a confirmed CHoCH / Liquidity Sweep reversal occurred.
+              const recentHarvest = lastHarvestedDirRef.current;
+              const isPostHarvestFlip =
+                recentHarvest &&
+                nowMs - recentHarvest.ts < 120000 &&
+                engineDir !== recentHarvest.dir;
+              const confirmedReversalStructure =
+                (engineDir === 'BUY' &&
+                  (smc?.structureState === 'CHOCH_BULLISH_REVERSAL' ||
+                    smc?.structureState === 'LIQUIDITY_SWEEP_BUY')) ||
+                (engineDir === 'SELL' &&
+                  (smc?.structureState === 'CHOCH_BEARISH_REVERSAL' ||
+                    smc?.structureState === 'LIQUIDITY_SWEEP_SELL'));
+
+              if (isPostHarvestFlip && !confirmedReversalStructure) {
+                setAiCurrentCommand({
+                  badge: 'SCANNING ENTRY',
+                  color: 'amber',
+                  title: `🛡️ POST-HARVEST GUARD: Ignoring Unconfirmed ${engineDir} Flip`,
+                  explanation: `Just harvested a winning ${recentHarvest!.dir}. Staying aligned with ${recentHarvest!.dir} unless a confirmed CHoCH / Liquidity Sweep reversal prints.`,
+                });
+              } else {
+                const isGoldSym = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
               if (botGuardStateRef.current.lastTrendSlSide && !scalpHarvesterRef.current) {
                 const sweepOk =
                   smc?.structureState === 'LIQUIDITY_SWEEP_BUY' ||
@@ -1698,6 +1726,7 @@ export default function AutonomousBotLiveWindow({
                   (analysis.trade_params as any)?.atr,
                   `[TREND] ${timeframe.toUpperCase()} Live Trend ${engineDir} (${analysis.probability}% SMC/FVG)`
                 );
+              }
               }
             }
           }
