@@ -42,6 +42,7 @@ import {
   recordTradeClosed,
   canEnterReversal,
 } from '@/lib/botStateGuard';
+import { detectSupplyDemandZones } from '@/lib/supplyDemandEngine';
 
 const MT5_LOCAL_TOKEN =
   'wessignal_mt5_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a';
@@ -1049,20 +1050,31 @@ export default function AutonomousBotLiveWindow({
               const htfSwingHigh = Number(
                 (htfAnalysis.trade_params as any)?.swing_high ?? htfAnalysis.resistance ?? tickNow
               );
+              const sdZones = detectSupplyDemandZones(
+                htfBars.map((b: any) => ({
+                  time: Number(b.time || 0),
+                  open: Number(b.open),
+                  high: Number(b.high),
+                  low: Number(b.low),
+                  close: Number(b.close),
+                }))
+              );
+              const bestDemand = sdZones.demandZones[0];
+              const bestSupply = sdZones.supplyZones[0];
               const eq = Number(
                 (htfSmc?.dealingRange?.equilibrium ?? (htfSwingLow + htfSwingHigh) / 2).toFixed(precision)
               );
               const demandLow = Number(
-                (htfSmc?.bullishOrderBlock?.low ?? htfSwingLow).toFixed(precision)
+                (bestDemand ? bestDemand.distal : (htfSmc?.bullishOrderBlock?.low ?? htfSwingLow)).toFixed(precision)
               );
               const demandHigh = Number(
-                (htfSmc?.bullishOrderBlock?.high ?? Math.min(eq, htfSwingLow + (htfSwingHigh - htfSwingLow) * 0.35)).toFixed(precision)
+                (bestDemand ? bestDemand.proximal : (htfSmc?.bullishOrderBlock?.high ?? Math.min(eq, htfSwingLow + (htfSwingHigh - htfSwingLow) * 0.35))).toFixed(precision)
               );
               const supplyLow = Number(
-                (htfSmc?.bearishOrderBlock?.low ?? Math.max(eq, htfSwingHigh - (htfSwingHigh - htfSwingLow) * 0.35)).toFixed(precision)
+                (bestSupply ? bestSupply.proximal : (htfSmc?.bearishOrderBlock?.low ?? Math.max(eq, htfSwingHigh - (htfSwingHigh - htfSwingLow) * 0.35))).toFixed(precision)
               );
               const supplyHigh = Number(
-                (htfSmc?.bearishOrderBlock?.high ?? htfSwingHigh).toFixed(precision)
+                (bestSupply ? bestSupply.distal : (htfSmc?.bearishOrderBlock?.high ?? htfSwingHigh)).toFixed(precision)
               );
               const isGoldSym = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
               const pad = htfAtr > 0 ? htfAtr * 0.5 : isGoldSym ? 2.0 : tickNow * 0.001;

@@ -9,6 +9,11 @@ import {
   fetchBrowserLiveBars,
   computeBrowserChartPivots,
 } from '@/lib/browserFallbackEngine';
+import {
+  detectSupplyDemandZones,
+  type SupplyDemandResult,
+  type SupplyDemandZone,
+} from '@/lib/supplyDemandEngine';
 
 interface CustomChartProps {
   symbol: string;
@@ -44,6 +49,7 @@ export default function CustomAlgorithmicChart({ symbol, timeframe, tabId, trade
   const [error, setError] = useState<string | null>(null);
   const [trend, setTrend] = useState<TrendInfo | null>(null);
   const [dataSource, setDataSource] = useState<string>('connecting');
+  const [sdResult, setSdResult] = useState<SupplyDemandResult | null>(null);
   const tradeLevelsRef = useRef<TradeLevels | null | undefined>(tradeLevels);
   tradeLevelsRef.current = tradeLevels;
 
@@ -146,8 +152,12 @@ export default function CustomAlgorithmicChart({ symbol, timeframe, tabId, trade
     const isBearish = trendStatus.includes('Bearish');
     const lineColor = isBullish ? '#a855f7' : isBearish ? '#ef4444' : '#6366f1'; // purple/red/indigo
 
-    // Compact structure codes stay legible over dense candle history.
-    const markers: SeriesMarker<Time>[] = sortedPivots.map(p => {
+    // Detect Institutional Supply & Demand Zones (DBR, RBR, RBD, DBD)
+    const sd = detectSupplyDemandZones(sortedCandles);
+    setSdResult(sd);
+
+    // Compact structure codes + Supply/Demand base markers
+    const pivotMarkers: SeriesMarker<Time>[] = sortedPivots.map(p => {
       const isHigh = p.type === 'HIGH';
       const isHigherStructure = p.code === 'HH' || p.code === 'HL';
       return {
@@ -156,9 +166,27 @@ export default function CustomAlgorithmicChart({ symbol, timeframe, tabId, trade
         color: isHigherStructure ? '#22c55e' : '#f43f5e',
         shape: 'circle',
         text: p.code,
+        size: 1,
+      };
+    });
+
+    const zoneMarkers: SeriesMarker<Time>[] = sd.allActiveZones.map((z) => {
+      const isDemand = z.side === 'DEMAND';
+      const tags = [z.pattern, z.freshness === 'FRESH' ? 'FRESH' : `${z.touches}x`];
+      if (z.hasBos) tags.push('BOS');
+      return {
+        time: z.baseStartTime as Time,
+        position: isDemand ? 'belowBar' : 'aboveBar',
+        color: isDemand ? '#10b981' : '#f43f5e',
+        shape: isDemand ? 'arrowUp' : 'arrowDown',
+        text: tags.join('·'),
         size: 2,
       };
     });
+
+    const markers: SeriesMarker<Time>[] = [...pivotMarkers, ...zoneMarkers].sort(
+      (a, b) => Number(a.time) - Number(b.time)
+    );
 
     // Straight trend line from first to last pivot
     const trendLineData = buildTrendLine(sortedPivots);
@@ -245,6 +273,58 @@ export default function CustomAlgorithmicChart({ symbol, timeframe, tabId, trade
       for (const line of chart._signalPriceLines || []) {
         series.removePriceLine(line);
       }
+      for (const line of chart._sdZoneLines || []) {
+        series.removePriceLine(line);
+      }
+
+      // Draw top active Demand & Supply Zones (Proximal = Entry Edge, Distal = Invalidation/SL Edge)
+      const zoneLines: any[] = [];
+      const topDemand = sd.demandZones[0];
+      const topSupply = sd.supplyZones[0];
+      if (topDemand) {
+        const dTag = `${topDemand.pattern} DEMAND (${topDemand.freshness}${topDemand.hasBos ? '·BOS' : ''}·${topDemand.strengthScore}%)`;
+        zoneLines.push(
+          series.createPriceLine({
+            price: topDemand.proximal,
+            color: '#10b981',
+            lineWidth: 2,
+            lineStyle: 0,
+            axisLabelVisible: true,
+            title: `🟢 ${dTag} PROXIMAL`,
+          }),
+          series.createPriceLine({
+            price: topDemand.distal,
+            color: '#059669',
+            lineWidth: 1,
+            lineStyle: 2,
+            axisLabelVisible: true,
+            title: `🛑 ${topDemand.pattern} DEMAND DISTAL`,
+          })
+        );
+      }
+      if (topSupply) {
+        const sTag = `${topSupply.pattern} SUPPLY (${topSupply.freshness}${topSupply.hasBos ? '·BOS' : ''}·${topSupply.strengthScore}%)`;
+        zoneLines.push(
+          series.createPriceLine({
+            price: topSupply.proximal,
+            color: '#f43f5e',
+            lineWidth: 2,
+            lineStyle: 0,
+            axisLabelVisible: true,
+            title: `🔴 ${sTag} PROXIMAL`,
+          }),
+          series.createPriceLine({
+            price: topSupply.distal,
+            color: '#be123c',
+            lineWidth: 1,
+            lineStyle: 2,
+            axisLabelVisible: true,
+            title: `🛑 ${topSupply.pattern} SUPPLY DISTAL`,
+          })
+        );
+      }
+      chart._sdZoneLines = zoneLines;
+
       const levels = tradeLevelsRef.current;
       if (levels) {
         const isSell = levels.signalType === 'SELL/SHORT';
@@ -327,6 +407,79 @@ export default function CustomAlgorithmicChart({ symbol, timeframe, tabId, trade
         
         <div ref={chartContainerRef} className="w-full h-full" />
       </div>
+
+      {/* Institutional Supply & Demand Zones Strip (DBR / RBR / RBD / DBD) */}
+      {sdResult && sdResult.allActiveZones.length > 0 && (
+        <div className="border-t border-slate-800 bg-slate-950/90 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <span className="font-black text-slate-200 uppercase tracking-wider">
+              📊 Institutional Supply &amp; Demand Zones (Refined Body-to-Wick · ATR(14) = {sdResult.atr14.toFixed(symbol.toUpperCase().includes('JPY') ? 3 : symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD') ? 2 : 5)})
+            </span>
+            <span className="text-[10px] text-slate-400">
+              Proximal = Entry Edge · Distal = Invalidation / SL Edge
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 font-mono text-[10.5px]">
+            {sdResult.allActiveZones.slice(0, 4).map((z: SupplyDemandZone) => {
+              const isDemand = z.side === 'DEMAND';
+              const prec = symbol.toUpperCase().includes('JPY')
+                ? 3
+                : symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD') || symbol.toUpperCase().includes('BTC')
+                ? 2
+                : 5;
+              return (
+                <div
+                  key={z.id}
+                  className={`rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 ${
+                    isDemand
+                      ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-100'
+                      : 'bg-rose-950/35 border-rose-500/40 text-rose-100'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-black ${
+                          isDemand ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+                        }`}
+                      >
+                        {z.pattern} {z.side}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[9px] font-bold text-amber-300">
+                        {z.freshness}
+                      </span>
+                      {z.hasBos && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-950 border border-indigo-500/50 text-[9px] font-bold text-indigo-300">
+                          BOS
+                        </span>
+                      )}
+                      {z.hasFvg && (
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/50 text-[9px] font-bold text-cyan-300">
+                          FVG
+                        </span>
+                      )}
+                      {z.priceInside && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-black animate-pulse">
+                          PRICE IN ZONE
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-[10px]">
+                      Proximal: <strong className="text-white">${z.proximal.toFixed(prec)}</strong> · Distal:{' '}
+                      <strong className="text-slate-300">${z.distal.toFixed(prec)}</strong>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-xs font-black text-white">{z.strengthScore}%</div>
+                    <div className="text-[9px] text-slate-400">{z.impulseAtrMultiple}x ATR</div>
+                    <div className="text-[9px] text-slate-400">{z.baseCount}b base</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
