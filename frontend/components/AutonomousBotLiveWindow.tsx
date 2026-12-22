@@ -1626,30 +1626,7 @@ export default function AutonomousBotLiveWindow({
               (!workerGoalEnabled || dailyProfitTarget <= 0 || sessionRealizedPnl < dailyProfitTarget) &&
               (analysis.probability || 80) >= 80
             ) {
-              // Post-Harvest Anti-Flip Guard:
-              // Harvesting a winning SELL (or BUY) does NOT mean the next trade is the opposite direction!
-              // Block an immediate flip within 120s unless a confirmed CHoCH / Liquidity Sweep reversal occurred.
-              const recentHarvest = lastHarvestedDirRef.current;
-              const isPostHarvestFlip =
-                recentHarvest &&
-                nowMs - recentHarvest.ts < 120000 &&
-                engineDir !== recentHarvest.dir;
-              const confirmedReversalStructure =
-                (engineDir === 'BUY' &&
-                  (smc?.structureState === 'CHOCH_BULLISH_REVERSAL' ||
-                    smc?.structureState === 'LIQUIDITY_SWEEP_BUY')) ||
-                (engineDir === 'SELL' &&
-                  (smc?.structureState === 'CHOCH_BEARISH_REVERSAL' ||
-                    smc?.structureState === 'LIQUIDITY_SWEEP_SELL'));
-
-              if (isPostHarvestFlip && !confirmedReversalStructure) {
-                setAiCurrentCommand({
-                  badge: 'SCANNING ENTRY',
-                  color: 'amber',
-                  title: `🛡️ POST-HARVEST GUARD: Ignoring Unconfirmed ${engineDir} Flip`,
-                  explanation: `Just harvested a winning ${recentHarvest!.dir}. Staying aligned with ${recentHarvest!.dir} unless a confirmed CHoCH / Liquidity Sweep reversal prints.`,
-                });
-              } else {
+              {
                 const isGoldSym = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
               if (botGuardStateRef.current.lastTrendSlSide && !scalpHarvesterRef.current) {
                 const sweepOk =
