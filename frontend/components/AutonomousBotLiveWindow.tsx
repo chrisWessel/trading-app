@@ -67,6 +67,35 @@ export interface ActiveBotTrade {
   status: 'OPEN' | 'CLOSED_PROFIT' | 'CLOSED_STOP' | 'CLOSED_MANUAL';
 }
 
+export interface HtfTrendContext {
+  htfTimeframe: string;
+  htfBias: 'BUY' | 'SELL';
+  htfConfidence: number;
+  demandLow: number;
+  demandHigh: number;
+  supplyLow: number;
+  supplyHigh: number;
+  equilibrium: number;
+  htfSwingLow: number;
+  htfSwingHigh: number;
+  htfSlBuy: number;
+  htfSlSell: number;
+  htfTpBuy: number;
+  htfTpSell: number;
+  zoneStatus: 'AT_DEMAND_BUY_ZONE' | 'AT_SUPPLY_SELL_ZONE' | 'MID_RANGE_WAIT' | 'COUNTER_TREND_WAIT';
+  entryAdvice: string;
+  structureLabel: string;
+  atr: number;
+}
+
+function getHigherTimeframe(tf: string): string {
+  const norm = String(tf || '5m').toLowerCase().trim();
+  if (norm === '1m' || norm === '3m' || norm === '5m') return '1h';
+  if (norm === '15m' || norm === '30m') return '4h';
+  if (norm === '1h' || norm === '2h' || norm === '4h') return '1d';
+  return '1h';
+}
+
 export interface AIDirectiveLogItem {
   id: string;
   time: string;
@@ -237,11 +266,17 @@ export default function AutonomousBotLiveWindow({
   });
 
   const [directiveLogs, setDirectiveLogs] = useState<AIDirectiveLogItem[]>([]);
-  const [scalpHarvesterMode, setScalpHarvesterMode] = useState<boolean>(true);
+  const [scalpHarvesterMode, setScalpHarvesterMode] = useState<boolean>(false);
+  const [htfContext, setHtfContext] = useState<HtfTrendContext | null>(null);
 
   const activeTradeRef = useRef<ActiveBotTrade | null>(null);
   const autopilotRef = useRef<boolean>(false);
-  const scalpHarvesterRef = useRef<boolean>(true);
+  const scalpHarvesterRef = useRef<boolean>(false);
+  const htfCacheRef = useRef<{ key: string; ts: number; ctx: HtfTrendContext | null }>({
+    key: '',
+    ts: 0,
+    ctx: null,
+  });
   const runBotBrainCycleRef = useRef<(() => void) | null>(null);
   const lastAutoEntryMsRef = useRef<number>(0);
   const lastAutoActionMsRef = useRef<number>(0);
@@ -264,6 +299,14 @@ export default function AutonomousBotLiveWindow({
   useEffect(() => {
     scalpHarvesterRef.current = scalpHarvesterMode;
   }, [scalpHarvesterMode]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const saved = Number(localStorage.getItem('wessignal_bot_lot_size'));
+    if (Number.isFinite(saved) && saved >= 0.01 && saved <= 5) {
+      setLotSize(saved);
+    }
+  }, []);
 
   useEffect(() => {
     if (currentPrice && currentPrice > 0) {
@@ -518,33 +561,67 @@ export default function AutonomousBotLiveWindow({
           atr,
         });
 
-        // Soft Structure SL: anchor to actual Swing Low / Swing High (+ small ATR buffer) for real breathing room,
-        // bounded so it stays inside the hard broker SL guardrail.
-        const atrPad = atr && atr > 0 ? atr * 0.25 : isGold ? 0.40 : entryHint * 0.0003;
+        // Soft Structure SL: anchor to actual Swing Low / Swing High (+ ATR buffer) for real breathing room.
+        // In Trend Mode (!scalpHarvesterRef.current), anchor to the HIGHER-TIMEFRAME swing structure so
+        // 5-minute pullbacks and noise never stop you out prematurely.
+        const htfCtx = htfCacheRef.current.ctx;
+        const isTrendMode = !scalpHarvesterRef.current;
+        const effectiveSwingLow =
+          isTrendMode && htfCtx && htfCtx.htfSwingLow > 0 ? htfCtx.htfSwingLow : swingLow;
+        const effectiveSwingHigh =
+          isTrendMode && htfCtx && htfCtx.htfSwingHigh > 0 ? htfCtx.htfSwingHigh : swingHigh;
+        const effectiveAtr =
+          isTrendMode && htfCtx && htfCtx.atr > 0 ? htfCtx.atr : atr;
+
+        const atrPad =
+          effectiveAtr && effectiveAtr > 0
+            ? effectiveAtr * (isTrendMode ? 0.5 : 0.25)
+            : isGold
+              ? isTrendMode ? 1.50 : 0.40
+              : entryHint * (isTrendMode ? 0.0008 : 0.0003);
+
         const rawSoftSl =
           dir === 'BUY'
-            ? swingLow && swingLow > 0 && swingLow < entryHint
-              ? swingLow - atrPad
-              : entryHint - levels.slDistance * 0.75
-            : swingHigh && swingHigh > 0 && swingHigh > entryHint
-              ? swingHigh + atrPad
-              : entryHint + levels.slDistance * 0.75;
+            ? effectiveSwingLow && effectiveSwingLow > 0 && effectiveSwingLow < entryHint
+              ? effectiveSwingLow - atrPad
+              : entryHint - levels.slDistance * (isTrendMode ? 1.35 : 0.75)
+            : effectiveSwingHigh && effectiveSwingHigh > 0 && effectiveSwingHigh > entryHint
+              ? effectiveSwingHigh + atrPad
+              : entryHint + levels.slDistance * (isTrendMode ? 1.35 : 0.75);
+
         const softSl = Number(
-          (dir === 'BUY'
-            ? Math.max(levels.stopLoss, Math.min(entryHint - (isGold ? 0.50 : entryHint * 0.0005), rawSoftSl))
-            : Math.min(levels.stopLoss, Math.max(entryHint + (isGold ? 0.50 : entryHint * 0.0005), rawSoftSl))
-          ).toFixed(precision)
-        );
-        const beTrigger = Number(
-          (dir === 'BUY'
-            ? entryHint + (levels.tp1 - entryHint) * 0.55
-            : entryHint - (entryHint - levels.tp1) * 0.55
+          (isTrendMode
+            ? rawSoftSl
+            : dir === 'BUY'
+              ? Math.max(levels.stopLoss, Math.min(entryHint - (isGold ? 0.50 : entryHint * 0.0005), rawSoftSl))
+              : Math.min(levels.stopLoss, Math.max(entryHint + (isGold ? 0.50 : entryHint * 0.0005), rawSoftSl))
           ).toFixed(precision)
         );
 
-        // In Scalp Harvester mode, use structural TP1/SL so winners can run while trailing SL up by $0.50 per $1.00 gained.
-        const orderSl = levels.stopLoss;
-        const orderTp = levels.tp1;
+        // In Trend Mode, give the hard broker SL real HTF room (at least beyond HTF swing + ATR pad)
+        const orderSl = Number(
+          (isTrendMode && htfCtx
+            ? dir === 'BUY'
+              ? Math.min(levels.stopLoss, softSl)
+              : Math.max(levels.stopLoss, softSl)
+            : levels.stopLoss
+          ).toFixed(precision)
+        );
+        const orderTp = Number(
+          (isTrendMode && htfCtx
+            ? dir === 'BUY'
+              ? htfCtx.htfTpBuy > entryHint ? htfCtx.htfTpBuy : levels.tp1
+              : htfCtx.htfTpSell < entryHint ? htfCtx.htfTpSell : levels.tp1
+            : levels.tp1
+          ).toFixed(precision)
+        );
+
+        const beTrigger = Number(
+          (dir === 'BUY'
+            ? entryHint + Math.abs(orderTp - entryHint) * (isTrendMode ? 0.6 : 0.55)
+            : entryHint - Math.abs(entryHint - orderTp) * (isTrendMode ? 0.6 : 0.55)
+          ).toFixed(precision)
+        );
 
         const payload = {
           mode: 'place_order',
@@ -923,6 +1000,134 @@ export default function AutonomousBotLiveWindow({
         setSignalConfidence(analysis.probability || 92);
         setSmcSummary(smc);
 
+        // 2b. Higher-Timeframe (HTF) Trend & Real Institutional Zone Engine (refreshed every 30s)
+        const htfTf = getHigherTimeframe(timeframe);
+        const htfCacheKey = `${symbol}_${htfTf}`;
+        let htfCtx: HtfTrendContext | null = htfCacheRef.current.ctx;
+        if (
+          htfCacheRef.current.key !== htfCacheKey ||
+          Date.now() - htfCacheRef.current.ts > 30000
+        ) {
+          try {
+            const { bars: htfBars, source: htfSource } = await fetchBrowserLiveBars(symbol, htfTf, 100);
+            if (htfBars.length >= 20) {
+              const htfAnalysis = computeBrowserSignalAnalysis(
+                symbol,
+                htfTf,
+                htfBars,
+                htfSource,
+                undefined,
+                accountBalance,
+                lotSize,
+                riskPercent
+              );
+              const htfSmc: SMCPrinciplesSummary | null =
+                (htfAnalysis as any)?.smc_principles ||
+                (htfAnalysis.trade_params as any)?.smc_principles ||
+                null;
+              const htfBias: 'BUY' | 'SELL' = String(htfAnalysis.signal_type || '')
+                .toUpperCase()
+                .includes('SELL')
+                ? 'SELL'
+                : 'BUY';
+              const htfAtr = Number((htfAnalysis.trade_params as any)?.atr || 0);
+              const htfSwingLow = Number(
+                (htfAnalysis.trade_params as any)?.swing_low ?? htfAnalysis.support ?? tickNow
+              );
+              const htfSwingHigh = Number(
+                (htfAnalysis.trade_params as any)?.swing_high ?? htfAnalysis.resistance ?? tickNow
+              );
+              const eq = Number(
+                (htfSmc?.dealingRange?.equilibrium ?? (htfSwingLow + htfSwingHigh) / 2).toFixed(precision)
+              );
+              const demandLow = Number(
+                (htfSmc?.bullishOrderBlock?.low ?? htfSwingLow).toFixed(precision)
+              );
+              const demandHigh = Number(
+                (htfSmc?.bullishOrderBlock?.high ?? Math.min(eq, htfSwingLow + (htfSwingHigh - htfSwingLow) * 0.35)).toFixed(precision)
+              );
+              const supplyLow = Number(
+                (htfSmc?.bearishOrderBlock?.low ?? Math.max(eq, htfSwingHigh - (htfSwingHigh - htfSwingLow) * 0.35)).toFixed(precision)
+              );
+              const supplyHigh = Number(
+                (htfSmc?.bearishOrderBlock?.high ?? htfSwingHigh).toFixed(precision)
+              );
+              const isGoldSym = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
+              const pad = htfAtr > 0 ? htfAtr * 0.5 : isGoldSym ? 2.0 : tickNow * 0.001;
+              const htfSlBuy = Number((htfSwingLow - pad).toFixed(precision));
+              const htfSlSell = Number((htfSwingHigh + pad).toFixed(precision));
+              const htfTpBuy = Number(
+                Math.max(htfAnalysis.trade_params.tp1, supplyLow).toFixed(precision)
+              );
+              const htfTpSell = Number(
+                Math.min(htfAnalysis.trade_params.tp1, demandHigh).toFixed(precision)
+              );
+
+              const freshCtx: HtfTrendContext = {
+                htfTimeframe: htfTf.toUpperCase(),
+                htfBias,
+                htfConfidence: htfAnalysis.probability || 85,
+                demandLow,
+                demandHigh,
+                supplyLow,
+                supplyHigh,
+                equilibrium: eq,
+                htfSwingLow,
+                htfSwingHigh,
+                htfSlBuy,
+                htfSlSell,
+                htfTpBuy,
+                htfTpSell,
+                zoneStatus: 'MID_RANGE_WAIT',
+                entryAdvice: '',
+                structureLabel: htfSmc?.structureLabel || `${htfTf.toUpperCase()} Order Flow`,
+                atr: htfAtr,
+              };
+              htfCacheRef.current = { key: htfCacheKey, ts: Date.now(), ctx: freshCtx };
+              htfCtx = freshCtx;
+            }
+          } catch {}
+        }
+
+        // Update live zone proximity status against real-time tickNow every cycle
+        if (htfCtx) {
+          const isGoldSym = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
+          const zoneBuf = htfCtx.atr > 0 ? htfCtx.atr * 0.35 : isGoldSym ? 1.5 : tickNow * 0.0006;
+          const inDemandZone = tickNow >= htfCtx.demandLow - zoneBuf && tickNow <= htfCtx.demandHigh + zoneBuf;
+          const inSupplyZone = tickNow >= htfCtx.supplyLow - zoneBuf && tickNow <= htfCtx.supplyHigh + zoneBuf;
+          const inDiscount = tickNow <= htfCtx.equilibrium;
+          const inPremium = tickNow >= htfCtx.equilibrium;
+
+          let zoneStatus: HtfTrendContext['zoneStatus'] = 'MID_RANGE_WAIT';
+          let entryAdvice = '';
+          if (htfCtx.htfBias === 'BUY') {
+            if (inDemandZone || (inDiscount && smc?.structureState === 'LIQUIDITY_SWEEP_BUY')) {
+              zoneStatus = 'AT_DEMAND_BUY_ZONE';
+              entryAdvice = `✅ Price is in the ${htfCtx.htfTimeframe} DEMAND BUY ZONE ($${htfCtx.demandLow.toFixed(precision)}–$${htfCtx.demandHigh.toFixed(precision)}). Valid trend entry!`;
+            } else if (engineDir === 'SELL') {
+              zoneStatus = 'COUNTER_TREND_WAIT';
+              entryAdvice = `⏳ ${timeframe.toUpperCase()} pullback/noise is SELL, but ${htfCtx.htfTimeframe} trend is BULLISH. Wait for pullback to Demand $${htfCtx.demandLow.toFixed(precision)}–$${htfCtx.demandHigh.toFixed(precision)} to BUY.`;
+            } else {
+              zoneStatus = 'MID_RANGE_WAIT';
+              entryAdvice = `⏳ Mid-range! Don't chase blindly. Wait for price to pull back into ${htfCtx.htfTimeframe} Demand $${htfCtx.demandLow.toFixed(precision)}–$${htfCtx.demandHigh.toFixed(precision)} (below EQ $${htfCtx.equilibrium.toFixed(precision)}) to BUY.`;
+            }
+          } else {
+            if (inSupplyZone || (inPremium && smc?.structureState === 'LIQUIDITY_SWEEP_SELL')) {
+              zoneStatus = 'AT_SUPPLY_SELL_ZONE';
+              entryAdvice = `✅ Price is in the ${htfCtx.htfTimeframe} SUPPLY SELL ZONE ($${htfCtx.supplyLow.toFixed(precision)}–$${htfCtx.supplyHigh.toFixed(precision)}). Valid trend entry!`;
+            } else if (engineDir === 'BUY') {
+              zoneStatus = 'COUNTER_TREND_WAIT';
+              entryAdvice = `⏳ ${timeframe.toUpperCase()} bounce/noise is BUY, but ${htfCtx.htfTimeframe} trend is BEARISH. Wait for rally to Supply $${htfCtx.supplyLow.toFixed(precision)}–$${htfCtx.supplyHigh.toFixed(precision)} to SELL.`;
+            } else {
+              zoneStatus = 'MID_RANGE_WAIT';
+              entryAdvice = `⏳ Mid-range! Don't chase blindly. Wait for price to rally into ${htfCtx.htfTimeframe} Supply $${htfCtx.supplyLow.toFixed(precision)}–$${htfCtx.supplyHigh.toFixed(precision)} (above EQ $${htfCtx.equilibrium.toFixed(precision)}) to SELL.`;
+            }
+          }
+          htfCtx = { ...htfCtx, zoneStatus, entryAdvice };
+          htfCacheRef.current.ctx = htfCtx;
+          setHtfContext(htfCtx);
+        }
+
         // 3. Match open MT5 position for this symbol if one exists on the broker
         const cleanSym = symbol.toUpperCase().replace('/', '').replace('-', '');
         const matchingMt5Pos = mt5Positions.find((p) =>
@@ -1053,41 +1258,46 @@ export default function AutonomousBotLiveWindow({
               smc?.trendExhaustion.action === 'TAKE_PROFIT_AND_SELL') ||
               (trade.direction === 'SELL' &&
                 smc?.trendExhaustion.action === 'TAKE_PROFIT_AND_BUY'));
+          const isTrendModeActive = !scalpHarvesterRef.current;
           const lotScale = Math.max(1, trade.volume / 0.01);
           const earlyProfitLockDollars = Number((2.0 * lotScale).toFixed(2));
+          // In Trend Mode, do NOT lock breakeven prematurely on a tiny $2 fluctuation —
+          // wait until price has genuinely moved >= 60% toward TP1!
           const hitBreakevenTrigger =
             !trade.breakevenLocked &&
             ((trade.direction === 'BUY' &&
               trade.currentPrice >= trade.breakevenTriggerPrice) ||
               (trade.direction === 'SELL' &&
                 trade.currentPrice <= trade.breakevenTriggerPrice) ||
-              trade.floatingPnlDollars >= earlyProfitLockDollars);
+              (!isTrendModeActive && trade.floatingPnlDollars >= earlyProfitLockDollars));
 
           // 1. TRUE CATASTROPHIC ACCOUNT CIRCUIT BREAKER:
-          // Only triggers as a last-resort account-protection backstop (15% of account balance, min $3.00)
-          // so normal mid-candle pullbacks toward your Swing SL / Hard Broker SL are NOT cut prematurely at -$2.50!
+          // In Trend Mode, give even more room (25% backstop) so normal HTF fluctuations don't stop you out.
           const maxAllowedLossDollars = Math.max(
-            3.0,
-            Number((accountBalance * 0.15).toFixed(2))
+            isTrendModeActive ? 5.0 : 3.0,
+            Number((accountBalance * (isTrendModeActive ? 0.25 : 0.15)).toFixed(2))
           );
           const catastrophicLossBreached = trade.floatingPnlDollars <= -maxAllowedLossDollars;
 
           // 2. CONFIRMED STRUCTURAL INVALIDATION (Candle-Close Only):
           // Only trigger softStructureSl when a COMPLETED candle (bars[bars.length - 2]) has actually closed
-          // beyond softStructureSl with opposing order flow. Never boot out mid-candle on an unfinished wick!
+          // beyond softStructureSl. In Trend Mode, ignore 5-minute lower-timeframe flips completely
+          // as long as the Higher-Timeframe (HTF) trend is still on our side!
           const lastClosedBar = bars.length >= 2 ? bars[bars.length - 2] : null;
           const closedPrice = lastClosedBar ? Number((lastClosedBar as any).close) : null;
+          const htfStillOnOurSide = Boolean(htfCtx && htfCtx.htfBias === trade.direction);
           const closedSoftBreak =
             !inGracePeriod &&
             closedPrice !== null &&
             ((trade.direction === 'BUY' &&
-              engineDir === 'SELL' &&
-              closedPrice <= trade.softStructureSl) ||
+              closedPrice <= trade.softStructureSl &&
+              (!isTrendModeActive || !htfStillOnOurSide)) ||
               (trade.direction === 'SELL' &&
-                engineDir === 'BUY' &&
-                closedPrice >= trade.softStructureSl));
-          // Also exit & reverse if the main SMC engine/notification has officially flipped sides
+                closedPrice >= trade.softStructureSl &&
+                (!isTrendModeActive || !htfStillOnOurSide)));
+          // Only flip immediately on small-timeframe engine flip in Scalp mode — NEVER in Trend mode!
           const engineFlippedSides =
+            !isTrendModeActive &&
             !inGracePeriod &&
             ((trade.direction === 'BUY' && engineDir === 'SELL') ||
               (trade.direction === 'SELL' && engineDir === 'BUY'));
@@ -1097,9 +1307,8 @@ export default function AutonomousBotLiveWindow({
               (trade.direction === 'SELL' && trade.currentPrice >= trade.hardBrokerSl));
           const confirmedStructureBreak = closedSoftBreak || engineFlippedSides || hardSlHit;
 
-          const trendHarvestDollars = 1.00;
-          const hitTrendHarvest =
-            !scalpHarvesterRef.current && trade.floatingPnlDollars >= trendHarvestDollars;
+          // Trend AI no longer scalps at $1.00 — it rides the HTF trend to real targets!
+          const hitTrendHarvest = false;
 
           // Scalp Harvester Trailing Ratchet: push SL up by +$0.50 for every $1.00 of profit!
           const scalpMilestones = scalpHarvesterRef.current
@@ -1124,20 +1333,7 @@ export default function AutonomousBotLiveWindow({
               (trade.direction === 'SELL' && desiredRatchetSl < trade.hardBrokerSl));
 
           if (hitTrendHarvest) {
-            setAiCurrentCommand({
-              badge: 'TAKE MONEY NOW',
-              color: 'emerald',
-              title: `💰 TREND HARVEST: Banking +$${trade.floatingPnlDollars.toFixed(2)} & Starting New Trade!`,
-              explanation: `Trend AI reached +$${trendHarvestDollars.toFixed(2)} target! Banking profit now and scanning for the next trade.`,
-            });
-            if (autopilotRef.current && nowMs - lastAutoActionMsRef.current > 1000) {
-              lastAutoActionMsRef.current = nowMs;
-              await closeActiveBotTrade(
-                'TAKE_PROFIT',
-                `Trend AI harvested +$${trade.floatingPnlDollars.toFixed(2)} at $${trade.currentPrice.toFixed(precision)}.`
-              );
-              lastAutoEntryMsRef.current = 0;
-            }
+            // Disabled in HTF Trend Mode so trend trades breathe to real targets.
           } else if (shouldRatchetSl && desiredRatchetSl !== null) {
             setActiveTrade((prev) =>
               prev
@@ -1463,16 +1659,40 @@ export default function AutonomousBotLiveWindow({
                   );
                 }
               } else if (nowMs - lastAutoEntryMsRef.current >= 60000) {
-                activeModeRef.current = 'TREND';
-                lastAutoEntryMsRef.current = nowMs;
-                await executeBotOrder(
-                  engineDir,
-                  tickNow,
-                  (analysis.trade_params as any)?.swing_low ?? analysis.support,
-                  (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
-                  (analysis.trade_params as any)?.atr,
-                  `[TREND] AI Autopilot ${analysis.probability}% SMC/FVG (${smc?.structureLabel || timeframe})`
-                );
+                // In HTF Trend Mode, NEVER enter blindly mid-range or against the higher-timeframe trend!
+                const activeHtf = htfCacheRef.current.ctx;
+                if (activeHtf) {
+                  const wantBuy = activeHtf.htfBias === 'BUY';
+                  const zoneReady =
+                    (wantBuy && activeHtf.zoneStatus === 'AT_DEMAND_BUY_ZONE') ||
+                    (!wantBuy && activeHtf.zoneStatus === 'AT_SUPPLY_SELL_ZONE');
+                  if (!zoneReady) {
+                    setAiCurrentCommand({
+                      badge: 'SCANNING ENTRY',
+                      color: 'amber',
+                      title: `🎯 WAITING FOR ${activeHtf.htfTimeframe} ZONE (${activeHtf.htfBias} BIAS) — NO BLIND ENTRY`,
+                      explanation: activeHtf.entryAdvice,
+                    });
+                  } else {
+                    activeModeRef.current = 'TREND';
+                    lastAutoEntryMsRef.current = nowMs;
+                    await executeBotOrder(
+                      activeHtf.htfBias,
+                      tickNow,
+                      activeHtf.htfSwingLow,
+                      activeHtf.htfSwingHigh,
+                      activeHtf.atr,
+                      `[TREND] ${activeHtf.htfTimeframe} Zone Entry ${activeHtf.htfBias} (${activeHtf.htfConfidence}% HTF Bias)`
+                    );
+                  }
+                } else {
+                  setAiCurrentCommand({
+                    badge: 'SCANNING ENTRY',
+                    color: 'blue',
+                    title: `⏳ Loading ${getHigherTimeframe(timeframe).toUpperCase()} Trend Zones...`,
+                    explanation: `Fetching higher-timeframe structure and Demand/Supply zones before allowing any Trend entry.`,
+                  });
+                }
               }
             }
           }
@@ -1764,7 +1984,30 @@ export default function AutonomousBotLiveWindow({
                       · Equity: ${liveMt5Equity.toFixed(2)}
                     </span>
                   )}
-                  <span>· {lotSize} Lot</span>
+                  <label className="inline-flex items-center gap-1 text-slate-300">
+                    <span>· Lot:</span>
+                    <select
+                      aria-label="Bot Lot Size"
+                      value={lotSize}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setLotSize(val);
+                        if (typeof window !== 'undefined') {
+                          localStorage.setItem('wessignal_bot_lot_size', String(val));
+                        }
+                      }}
+                      className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] font-bold text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value={0.01}>0.01</option>
+                      <option value={0.02}>0.02</option>
+                      <option value={0.03}>0.03</option>
+                      <option value={0.05}>0.05</option>
+                      <option value={0.10}>0.10</option>
+                      <option value={0.20}>0.20</option>
+                      <option value={0.50}>0.50</option>
+                      <option value={1.00}>1.00</option>
+                    </select>
+                  </label>
                   <button
                     type="button"
                     onClick={() => setScalpHarvesterMode((v) => !v)}
@@ -1773,9 +2016,9 @@ export default function AutonomousBotLiveWindow({
                         ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/60 hover:bg-emerald-900/80'
                         : 'bg-indigo-950/80 text-indigo-300 border-indigo-500/60 hover:bg-indigo-900/80'
                     }`}
-                    title="Toggle between Micro-Scalp Harvester ($1.50 quick bank) and Trend Runner (trailing stop)"
+                    title="Toggle between HTF Trend AI (zone-based, wide SL, ignores 5m noise) and Scalp Harvester (ratchet trailing SL)"
                   >
-                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$1 TP / Structural SL)' : '🚀 Trend Runner'}
+                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$0.50 SL Ratchet)' : '🧭 HTF Trend AI (Zones + Wide SL)'}
                   </button>
                 </div>
               </div>
@@ -2280,6 +2523,82 @@ export default function AutonomousBotLiveWindow({
               </div>
             </div>
           </div>
+
+          {/* HIGHER-TIMEFRAME TREND & REAL INSTITUTIONAL ZONES PANEL */}
+          {htfContext && (
+            <div className="bg-slate-900/95 border border-indigo-500/40 rounded-xl p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Target className="w-4 h-4 text-indigo-400" />
+                  <span className="text-[11px] font-black text-white uppercase tracking-wider">
+                    {htfContext.htfTimeframe} Higher-Timeframe Trend &amp; Entry Zones
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-black font-mono ${
+                      htfContext.htfBias === 'BUY'
+                        ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/60'
+                        : 'bg-rose-600/30 text-rose-300 border border-rose-500/60'
+                    }`}
+                  >
+                    {htfContext.htfTimeframe} BIAS: {htfContext.htfBias} ({htfContext.htfConfidence}%)
+                  </span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-black font-mono ${
+                    htfContext.zoneStatus === 'AT_DEMAND_BUY_ZONE' || htfContext.zoneStatus === 'AT_SUPPLY_SELL_ZONE'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
+                  }`}
+                >
+                  {htfContext.zoneStatus === 'AT_DEMAND_BUY_ZONE'
+                    ? '✅ IN BUY ZONE'
+                    : htfContext.zoneStatus === 'AT_SUPPLY_SELL_ZONE'
+                    ? '✅ IN SELL ZONE'
+                    : htfContext.zoneStatus === 'COUNTER_TREND_WAIT'
+                    ? '⏳ IGNORING LTF NOISE'
+                    : '⏳ MID-RANGE — WAIT'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[10.5px]">
+                <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-lg px-2.5 py-1.5">
+                  <div className="text-[9px] text-emerald-300 font-sans font-bold uppercase">
+                    Demand Zone (BUY Area)
+                  </div>
+                  <div className="text-white font-black">
+                    ${htfContext.demandLow.toFixed(precision)} – ${htfContext.demandHigh.toFixed(precision)}
+                  </div>
+                  <div className="text-[9px] text-emerald-200/80">
+                    Wide HTF SL: ${htfContext.htfSlBuy.toFixed(precision)}
+                  </div>
+                </div>
+                <div className="bg-slate-950/70 border border-slate-700 rounded-lg px-2.5 py-1.5">
+                  <div className="text-[9px] text-slate-400 font-sans font-bold uppercase">
+                    50% Equilibrium / Live
+                  </div>
+                  <div className="text-amber-300 font-black">
+                    EQ ${htfContext.equilibrium.toFixed(precision)}
+                  </div>
+                  <div className="text-[9px] text-slate-300">
+                    Live: ${livePrice.toFixed(precision)} ({livePrice <= htfContext.equilibrium ? 'Discount' : 'Premium'})
+                  </div>
+                </div>
+                <div className="bg-rose-950/40 border border-rose-500/40 rounded-lg px-2.5 py-1.5">
+                  <div className="text-[9px] text-rose-300 font-sans font-bold uppercase">
+                    Supply Zone (SELL Area)
+                  </div>
+                  <div className="text-white font-black">
+                    ${htfContext.supplyLow.toFixed(precision)} – ${htfContext.supplyHigh.toFixed(precision)}
+                  </div>
+                  <div className="text-[9px] text-rose-200/80">
+                    Wide HTF SL: ${htfContext.htfSlSell.toFixed(precision)}
+                  </div>
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-200 leading-snug">
+                {htfContext.entryAdvice}
+              </p>
+            </div>
+          )}
 
           {/* LIVE AI COMMANDER BRAIN BANNER ("AI TELLING US WHAT TO DO & DOING IT AUTOMATICALLY") */}
           <div
