@@ -89,11 +89,8 @@ export interface HtfTrendContext {
 }
 
 function getHigherTimeframe(tf: string): string {
-  const norm = String(tf || '5m').toLowerCase().trim();
-  if (norm === '1m' || norm === '3m' || norm === '5m') return '1h';
-  if (norm === '15m' || norm === '30m') return '4h';
-  if (norm === '1h' || norm === '2h' || norm === '4h') return '1d';
-  return '1h';
+  // Trade directly on the user's currently selected chart timeframe (no disconnected 1H/4H gate).
+  return String(tf || '5m').toLowerCase().trim();
 }
 
 export interface AIDirectiveLogItem {
@@ -1674,45 +1671,17 @@ export default function AutonomousBotLiveWindow({
                   );
                 }
               } else if (nowMs - lastAutoEntryMsRef.current >= 15000) {
-                // Active HTF-Aligned Trend Trading:
-                // Enter immediately when at the HTF Demand/Supply zone OR when LTF direction aligns with HTF Bias!
-                // Only pause if LTF is actively fighting against the higher-timeframe trend.
-                const activeHtf = htfCacheRef.current.ctx;
-                if (activeHtf) {
-                  const wantBuy = activeHtf.htfBias === 'BUY';
-                  const zoneReady =
-                    (wantBuy && activeHtf.zoneStatus === 'AT_DEMAND_BUY_ZONE') ||
-                    (!wantBuy && activeHtf.zoneStatus === 'AT_SUPPLY_SELL_ZONE');
-                  const htfAligned = engineDir === activeHtf.htfBias;
-                  if (!zoneReady && !htfAligned) {
-                    setAiCurrentCommand({
-                      badge: 'SCANNING ENTRY',
-                      color: 'amber',
-                      title: `⏳ ${activeHtf.htfTimeframe} IS ${activeHtf.htfBias} — SKIPPING COUNTER-TREND ${engineDir}`,
-                      explanation: activeHtf.entryAdvice,
-                    });
-                  } else {
-                    activeModeRef.current = 'TREND';
-                    lastAutoEntryMsRef.current = nowMs;
-                    await executeBotOrder(
-                      activeHtf.htfBias,
-                      tickNow,
-                      activeHtf.htfSwingLow,
-                      activeHtf.htfSwingHigh,
-                      activeHtf.atr,
-                      zoneReady
-                        ? `[TREND] ${activeHtf.htfTimeframe} Zone Entry ${activeHtf.htfBias} (${activeHtf.htfConfidence}% HTF Bias)`
-                        : `[TREND] ${activeHtf.htfTimeframe}-Aligned Continuation ${activeHtf.htfBias} (${analysis.probability}% LTF + ${activeHtf.htfConfidence}% HTF)`
-                    );
-                  }
-                } else {
-                  setAiCurrentCommand({
-                    badge: 'SCANNING ENTRY',
-                    color: 'blue',
-                    title: `⏳ Loading ${getHigherTimeframe(timeframe).toUpperCase()} Trend Zones...`,
-                    explanation: `Fetching higher-timeframe structure and Demand/Supply zones before allowing any Trend entry.`,
-                  });
-                }
+                // Trade directly on the currently selected timeframe following its live trend!
+                activeModeRef.current = 'TREND';
+                lastAutoEntryMsRef.current = nowMs;
+                await executeBotOrder(
+                  engineDir,
+                  tickNow,
+                  (analysis.trade_params as any)?.swing_low ?? analysis.support,
+                  (analysis.trade_params as any)?.swing_high ?? analysis.resistance,
+                  (analysis.trade_params as any)?.atr,
+                  `[TREND] ${timeframe.toUpperCase()} Live Trend ${engineDir} (${analysis.probability}% SMC/FVG)`
+                );
               }
             }
           }
@@ -2035,9 +2004,9 @@ export default function AutonomousBotLiveWindow({
                         ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/60 hover:bg-emerald-900/80'
                         : 'bg-indigo-950/80 text-indigo-300 border-indigo-500/60 hover:bg-indigo-900/80'
                     }`}
-                    title="Toggle between HTF Trend AI (zone-based, wide SL, ignores 5m noise) and Scalp Harvester (ratchet trailing SL)"
+                    title="Toggle between Trend AI (current timeframe trend + structural SL) and Scalp Harvester (ratchet trailing SL)"
                   >
-                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$0.50 SL Ratchet)' : '🧭 HTF Trend AI (Zones + Wide SL)'}
+                    {scalpHarvesterMode ? '⚡ Scalp Harvest (+$0.50 SL Ratchet)' : `🧭 ${timeframe.toUpperCase()} Trend AI (Structural SL)`}
                   </button>
                 </div>
               </div>
@@ -2557,7 +2526,7 @@ export default function AutonomousBotLiveWindow({
                 <div className="flex items-center gap-2">
                   <Target className="w-4 h-4 text-indigo-400" />
                   <span className="text-[11px] font-black text-white uppercase tracking-wider">
-                    {htfContext.htfTimeframe} Higher-Timeframe Trend &amp; Entry Zones
+                    {htfContext.htfTimeframe} Live Trend &amp; Entry Zones
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded text-[10px] font-black font-mono ${
