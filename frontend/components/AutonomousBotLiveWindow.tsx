@@ -1986,27 +1986,25 @@ export default function AutonomousBotLiveWindow({
                   )}
                   <label className="inline-flex items-center gap-1 text-slate-300">
                     <span>· Lot:</span>
-                    <select
+                    <input
                       aria-label="Bot Lot Size"
+                      type="number"
+                      min={0.01}
+                      max={5.0}
+                      step={0.01}
                       value={lotSize}
                       onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setLotSize(val);
-                        if (typeof window !== 'undefined') {
-                          localStorage.setItem('wessignal_bot_lot_size', String(val));
+                        const raw = parseFloat(e.target.value);
+                        if (!Number.isNaN(raw)) {
+                          const clamped = Math.min(5.0, Math.max(0.01, Number(raw.toFixed(2))));
+                          setLotSize(clamped);
+                          if (typeof window !== 'undefined') {
+                            localStorage.setItem('wessignal_bot_lot_size', String(clamped));
+                          }
                         }
                       }}
-                      className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] font-bold text-white focus:outline-none focus:border-emerald-500"
-                    >
-                      <option value={0.01}>0.01</option>
-                      <option value={0.02}>0.02</option>
-                      <option value={0.03}>0.03</option>
-                      <option value={0.05}>0.05</option>
-                      <option value={0.10}>0.10</option>
-                      <option value={0.20}>0.20</option>
-                      <option value={0.50}>0.50</option>
-                      <option value={1.00}>1.00</option>
-                    </select>
+                      className="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] font-bold text-white focus:outline-none focus:border-emerald-500"
+                    />
                   </label>
                   <button
                     type="button"
