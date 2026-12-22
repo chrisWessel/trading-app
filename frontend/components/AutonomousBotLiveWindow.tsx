@@ -1607,7 +1607,7 @@ export default function AutonomousBotLiveWindow({
               !activeTradeRef.current &&
               mt5Positions.length === 0 &&
               (!workerGoalEnabled || dailyProfitTarget <= 0 || sessionRealizedPnl < dailyProfitTarget) &&
-              (analysis.probability || 90) >= 90
+              (analysis.probability || 80) >= 80
             ) {
               const isGoldSym = symbol.toUpperCase().includes('XAU') || symbol.toUpperCase().includes('GOLD');
               if (botGuardStateRef.current.lastTrendSlSide && !scalpHarvesterRef.current) {
@@ -1673,19 +1673,22 @@ export default function AutonomousBotLiveWindow({
                     `[SCALP] AI Autopilot ${analysis.probability}% SMC/FVG (${smc?.structureLabel || timeframe})`
                   );
                 }
-              } else if (nowMs - lastAutoEntryMsRef.current >= 60000) {
-                // In HTF Trend Mode, NEVER enter blindly mid-range or against the higher-timeframe trend!
+              } else if (nowMs - lastAutoEntryMsRef.current >= 15000) {
+                // Active HTF-Aligned Trend Trading:
+                // Enter immediately when at the HTF Demand/Supply zone OR when LTF direction aligns with HTF Bias!
+                // Only pause if LTF is actively fighting against the higher-timeframe trend.
                 const activeHtf = htfCacheRef.current.ctx;
                 if (activeHtf) {
                   const wantBuy = activeHtf.htfBias === 'BUY';
                   const zoneReady =
                     (wantBuy && activeHtf.zoneStatus === 'AT_DEMAND_BUY_ZONE') ||
                     (!wantBuy && activeHtf.zoneStatus === 'AT_SUPPLY_SELL_ZONE');
-                  if (!zoneReady) {
+                  const htfAligned = engineDir === activeHtf.htfBias;
+                  if (!zoneReady && !htfAligned) {
                     setAiCurrentCommand({
                       badge: 'SCANNING ENTRY',
                       color: 'amber',
-                      title: `🎯 WAITING FOR ${activeHtf.htfTimeframe} ZONE (${activeHtf.htfBias} BIAS) — NO BLIND ENTRY`,
+                      title: `⏳ ${activeHtf.htfTimeframe} IS ${activeHtf.htfBias} — SKIPPING COUNTER-TREND ${engineDir}`,
                       explanation: activeHtf.entryAdvice,
                     });
                   } else {
@@ -1697,7 +1700,9 @@ export default function AutonomousBotLiveWindow({
                       activeHtf.htfSwingLow,
                       activeHtf.htfSwingHigh,
                       activeHtf.atr,
-                      `[TREND] ${activeHtf.htfTimeframe} Zone Entry ${activeHtf.htfBias} (${activeHtf.htfConfidence}% HTF Bias)`
+                      zoneReady
+                        ? `[TREND] ${activeHtf.htfTimeframe} Zone Entry ${activeHtf.htfBias} (${activeHtf.htfConfidence}% HTF Bias)`
+                        : `[TREND] ${activeHtf.htfTimeframe}-Aligned Continuation ${activeHtf.htfBias} (${analysis.probability}% LTF + ${activeHtf.htfConfidence}% HTF)`
                     );
                   }
                 } else {
