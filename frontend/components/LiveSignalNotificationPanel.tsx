@@ -177,6 +177,35 @@ export default function LiveSignalNotificationPanel({
   });
   const userEditedBalanceRef = useRef<boolean>(false);
   const [lotSize, setLotSize] = useState<number>(0.01);
+
+  // Sync lotSize from localStorage on mount and listen for changes from AI Bot panel
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const saved = Number(localStorage.getItem('wessignal_bot_lot_size'));
+    if (Number.isFinite(saved) && saved >= 0.01 && saved <= 5.0) {
+      setLotSize(saved);
+    }
+    const onLotChanged = (e: Event) => {
+      const next = Number((e as CustomEvent)?.detail);
+      if (Number.isFinite(next) && next >= 0.01 && next <= 5.0) {
+        setLotSize(next);
+      }
+    };
+    window.addEventListener('wessignal-lot-size-changed', onLotChanged);
+    return () => window.removeEventListener('wessignal-lot-size-changed', onLotChanged);
+  }, []);
+
+  const updateSharedLotSize = (rawVal: string) => {
+    const parsed = parseFloat(rawVal);
+    if (!Number.isNaN(parsed)) {
+      const clamped = Math.min(5.0, Math.max(0.01, Number(parsed.toFixed(2))));
+      setLotSize(clamped);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('wessignal_bot_lot_size', String(clamped));
+        window.dispatchEvent(new CustomEvent('wessignal-lot-size-changed', { detail: clamped }));
+      }
+    }
+  };
   const [riskPercent, setRiskPercent] = useState<number>(2.0); // default 2%
   const [showRiskConfig, setShowRiskConfig] = useState<boolean>(true);
 
@@ -1408,19 +1437,16 @@ export default function LiveSignalNotificationPanel({
 
               <div>
                 <label className="text-[8.5px] text-slate-400 block mb-0.5">Lot Size</label>
-                <select
+                <input
+                  aria-label="Lot Size"
+                  type="number"
+                  min={0.01}
+                  max={5.0}
+                  step={0.01}
                   value={lotSize}
-                  onChange={(e) => setLotSize(Number(e.target.value))}
-                  className="w-full bg-slate-950 border border-indigo-700 rounded px-1.5 py-0.5 text-white font-mono text-[10.5px] font-bold"
-                >
-                  <option value={0.01}>0.01 Lot</option>
-                  <option value={0.02}>0.02 Lot</option>
-                  <option value={0.05}>0.05 Lot</option>
-                  <option value={0.10}>0.10 Lot</option>
-                  <option value={0.20}>0.20 Lot</option>
-                  <option value={0.50}>0.50 Lot</option>
-                  <option value={1.00}>1.00 Lot</option>
-                </select>
+                  onChange={(e) => updateSharedLotSize(e.target.value)}
+                  className="w-full bg-slate-950 border border-indigo-700 rounded px-1.5 py-0.5 text-white font-mono text-[10.5px] font-bold focus:outline-none focus:border-emerald-500"
+                />
               </div>
 
               <div>
@@ -1805,19 +1831,16 @@ export default function LiveSignalNotificationPanel({
 
               <div>
                 <label className="text-[9px] text-slate-400 block mb-0.5">Lot Size</label>
-                <select
+                <input
+                  aria-label="Lot Size"
+                  type="number"
+                  min={0.01}
+                  max={5.0}
+                  step={0.01}
                   value={lotSize}
-                  onChange={(e) => setLotSize(Number(e.target.value))}
-                  className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white font-mono text-[11px]"
-                >
-                  <option value={0.01}>0.01 (Micro)</option>
-                  <option value={0.02}>0.02</option>
-                  <option value={0.05}>0.05</option>
-                  <option value={0.10}>0.10 (Mini)</option>
-                  <option value={0.20}>0.20</option>
-                  <option value={0.50}>0.50</option>
-                  <option value={1.00}>1.00 (Standard)</option>
-                </select>
+                  onChange={(e) => updateSharedLotSize(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white font-mono text-[11px] focus:outline-none focus:border-emerald-500"
+                />
               </div>
 
               <div>

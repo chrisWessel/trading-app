@@ -306,6 +306,14 @@ export default function AutonomousBotLiveWindow({
     if (Number.isFinite(saved) && saved >= 0.01 && saved <= 5) {
       setLotSize(saved);
     }
+    const onLotChanged = (e: Event) => {
+      const next = Number((e as CustomEvent)?.detail);
+      if (Number.isFinite(next) && next >= 0.01 && next <= 5) {
+        setLotSize(next);
+      }
+    };
+    window.addEventListener('wessignal-lot-size-changed', onLotChanged);
+    return () => window.removeEventListener('wessignal-lot-size-changed', onLotChanged);
   }, []);
 
   useEffect(() => {
@@ -486,7 +494,6 @@ export default function AutonomousBotLiveWindow({
         setSignalDirection(d.direction.toUpperCase().includes('SELL') ? 'SELL' : 'BUY');
       }
       if (typeof d.accountBalance === 'number' && d.accountBalance > 0) setAccountBalance(d.accountBalance);
-      if (typeof d.lotSize === 'number' && d.lotSize > 0) setLotSize(d.lotSize);
       if (typeof d.riskPercent === 'number' && d.riskPercent > 0) setRiskPercent(d.riskPercent);
       if (typeof d.probability === 'number' && d.probability > 0) setSignalConfidence(d.probability);
     };
@@ -2000,6 +2007,7 @@ export default function AutonomousBotLiveWindow({
                           setLotSize(clamped);
                           if (typeof window !== 'undefined') {
                             localStorage.setItem('wessignal_bot_lot_size', String(clamped));
+                            window.dispatchEvent(new CustomEvent('wessignal-lot-size-changed', { detail: clamped }));
                           }
                         }
                       }}
