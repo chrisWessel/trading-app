@@ -1130,17 +1130,30 @@ export function computeBrowserSignalAnalysis(
       (prevIsBuy && latestPrice <= prevLock.stopLoss) ||
       (!prevIsBuy && latestPrice >= prevLock.stopLoss);
 
-    // Genuine Structural Reversal (CHoCH) OR Strong Opposing Institutional Impulse:
-    // Break the pin if a completed candle closes beyond swing structure OR if a strong opposing impulse/score flips the trend.
+    // Genuine Structural Reversal (CHoCH), EMA+Equilibrium Regime Flip, or Strong Opposing Impulse:
+    // Never stay pinned to a stale SELL while EMA5 > EMA13 above equilibrium (or vice versa).
+    const bullRegimeConfirmed =
+      rawIsBuy &&
+      ema5 >= ema13 &&
+      latestPrice >= smc.dealingRange.equilibrium &&
+      bullPoints - bearPoints >= 15;
+    const bearRegimeConfirmed =
+      !rawIsBuy &&
+      ema5 < ema13 &&
+      latestPrice < smc.dealingRange.equilibrium &&
+      bearPoints - bullPoints >= 15;
+
     const confirmedCHoCHReversal =
       (prevIsBuy &&
         !rawIsBuy &&
-        ((prevBar.close < recentSwingLow && (bearPoints - bullPoints >= 25 || smc.trendExhaustion.action === 'TAKE_PROFIT_AND_SELL')) ||
-          bearPoints - bullPoints >= 35)) ||
+        (bearRegimeConfirmed ||
+          (prevBar.close < recentSwingLow && (bearPoints - bullPoints >= 20 || smc.trendExhaustion.action === 'TAKE_PROFIT_AND_SELL')) ||
+          bearPoints - bullPoints >= 25)) ||
       (!prevIsBuy &&
         rawIsBuy &&
-        ((prevBar.close > recentSwingHigh && (bullPoints - bearPoints >= 25 || smc.trendExhaustion.action === 'TAKE_PROFIT_AND_BUY')) ||
-          bullPoints - bearPoints >= 35));
+        (bullRegimeConfirmed ||
+          (prevBar.close > recentSwingHigh && (bullPoints - bearPoints >= 20 || smc.trendExhaustion.action === 'TAKE_PROFIT_AND_BUY')) ||
+          bullPoints - bearPoints >= 25));
 
     const tp1Reached =
       (prevIsBuy && latestPrice >= prevLock.tp1) ||
