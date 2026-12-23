@@ -150,7 +150,7 @@ export default function AutonomousBotLiveWindow({
         if (!isNaN(n) && n > 0) return n;
       }
     }
-    return 7.59;
+    return 0;
   });
   const [accountLeverage, setAccountLeverage] = useState<number>(400);
   const [accountLogin, setAccountLogin] = useState<string>('');
