@@ -400,7 +400,7 @@ class SessionVWAPWaveEngine:
         # MODE B: VWB (VWAP Wave Bounce)
         # Directional pullback to VWAP with rejection in prevailing trend direction
         # ------------------------------------------------------------------
-        if self.cfg.enable_vwb and prev_c.close != snap.vwap:
+        if self.cfg.enable_vwb and len(self.candles) >= 5 and prev_c.close != snap.vwap:
             # Determine prevailing trend from recent 5 closed candles vs VWAP
             recent_above = sum(1 for k in range(-5, 0) if self.candles[k].close > self.snapshots[k].vwap)
             recent_below = sum(1 for k in range(-5, 0) if self.candles[k].close < self.snapshots[k].vwap)

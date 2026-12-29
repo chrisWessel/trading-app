@@ -22,6 +22,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from box_theory import BoxTheoryConfig, BoxTheoryEngine
 from journal_db import JournalDatabase
 from supply_demand import SDZone, SupplyDemandConfig, SupplyDemandEngine
 from vwap_wave import (
@@ -79,6 +80,12 @@ class OpenPositionState:
     consec_past_invalidation: int = 0
     mae_usd: float = 0.0
     unrealized_pnl_usd: float = 0.0
+    strategy_panel: str = "VWAP_WAVE"
+    pdh: Optional[float] = None
+    pdl: Optional[float] = None
+    midline: Optional[float] = None
+    wick_ratio: Optional[float] = None
+    box_zone: Optional[str] = None
 
 
 @dataclass
@@ -144,6 +151,7 @@ class GoldTradingBot:
         risk_cfg: Optional[BotRiskConfig] = None,
         vwap_cfg: Optional[VWAPWaveConfig] = None,
         sd_cfg: Optional[SupplyDemandConfig] = None,
+        box_cfg: Optional[BoxTheoryConfig] = None,
         journal_db: Optional[JournalDatabase] = None,
         place_order_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         close_order_fn: Optional[Callable[[str, float, str], Dict[str, Any]]] = None,
@@ -151,6 +159,7 @@ class GoldTradingBot:
         self.cfg = risk_cfg or BotRiskConfig()
         self.vwap_engine = SessionVWAPWaveEngine(vwap_cfg)
         self.sd_engine = SupplyDemandEngine(sd_cfg)
+        self.box_engine = BoxTheoryEngine(box_cfg)
         self.db = journal_db or JournalDatabase()
         self.place_order_fn = place_order_fn
         self.close_order_fn = close_order_fn
@@ -195,9 +204,10 @@ class GoldTradingBot:
     def _append_trade_csv(self, row: Dict[str, Any]) -> None:
         write_header = not self._csv_path.exists()
         cols = [
-            "basket_id", "client_order_id", "mode", "setup_tag", "regime",
+            "basket_id", "client_order_id", "strategy_panel", "mode", "setup_tag", "regime",
             "session_tag", "side", "live_equity", "computed_lot", "entry_price",
-            "exit_price", "hard_sl", "basket_mae", "fees_usd", "exit_reason", "net_pnl_usd",
+            "exit_price", "hard_sl", "basket_mae", "fees_usd", "pdh", "pdl", "midline",
+            "wick_ratio", "box_zone", "exit_reason", "net_pnl_usd",
         ]
         with open(self._csv_path, "a", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=cols)
@@ -301,6 +311,7 @@ class GoldTradingBot:
         row = {
             "basket_id": pos.basket_id,
             "client_order_id": pos.client_order_id,
+            "strategy_panel": pos.strategy_panel,
             "mode": pos.mode,
             "setup_tag": pos.setup_tag,
             "regime": pos.regime,
@@ -313,6 +324,11 @@ class GoldTradingBot:
             "hard_sl": pos.hard_sl,
             "basket_mae": basket_mae,
             "fees_usd": round(fees_usd + slippage_usd, 2),
+            "pdh": pos.pdh if pos.pdh is not None else "",
+            "pdl": pos.pdl if pos.pdl is not None else "",
+            "midline": pos.midline if pos.midline is not None else "",
+            "wick_ratio": pos.wick_ratio if pos.wick_ratio is not None else "",
+            "box_zone": pos.box_zone if pos.box_zone is not None else "",
             "exit_reason": exit_reason,
             "net_pnl_usd": net_pnl,
         }
@@ -385,6 +401,7 @@ class GoldTradingBot:
             return {"status": "NO_TRADE", "reason": "stale_account_snapshot"}
 
         snap = self.vwap_engine.update_closed_candle(candle)
+        self.box_engine.update_closed_candle(candle)
         if snap.session_key != self.session_key:
             self.session_key = snap.session_key
             self.session_start_equity = acct.live_equity
@@ -446,14 +463,19 @@ class GoldTradingBot:
         if snap.is_chop:
             return {"status": "NO_TRADE", "reason": f"chop_gate: {snap.chop_reason}", "session_tag": session_tag}
 
-        # Detect setups + S&D confluence
-        signals = self.vwap_engine.detect_setups()
+        # Detect setups (VWAP Wave + Box Theory) + S&D confluence
+        signals: List[Any] = list(self.vwap_engine.detect_setups())
+        box_sig, box_status = self.box_engine.evaluate_closed_candle(candle, snap.atr_14, snap.discovery_dir)
+        if box_sig is not None:
+            signals.append(box_sig)
         if not signals:
-            return {"status": "FLAT", "reason": "no_setup_triggered"}
+            return {"status": "FLAT", "reason": box_status if "MIDLINE" in box_status else "no_setup_triggered"}
 
         fresh_zones = self.sd_engine.filter_fresh_zones(self.sd_engine.detect_zones(self.vwap_engine.candles))
-        chosen: Optional[SetupSignal] = None
+        chosen: Optional[Any] = None
         for sig in signals:
+            sig_tag_str = sig.setup_tag.value if hasattr(sig.setup_tag, "value") else str(sig.setup_tag)
+            sig_regime_str = sig.regime.value if hasattr(sig, "regime") else snap.regime.value
             # Daily profit lock: disable Mode A once daily_target_min is reached
             if sig.mode == "A" and self.cfg.daily_target_min > 0 and self.realized_pnl_today >= self.cfg.daily_target_min:
                 continue
@@ -470,8 +492,9 @@ class GoldTradingBot:
                 )
                 if not matching_zone:
                     continue
-                sig.zone_id = matching_zone.zone_id
-                sig.zone_tests = matching_zone.zone_tests
+                if hasattr(sig, "zone_id"):
+                    sig.zone_id = matching_zone.zone_id
+                    sig.zone_tests = matching_zone.zone_tests
                 self.mode_b_reversal_used = True
             else:
                 # Attach S&D confluence if present
@@ -479,7 +502,7 @@ class GoldTradingBot:
                     (z for z in fresh_zones if ((sig.side == "BUY" and z.side == "DEMAND") or (sig.side == "SELL" and z.side == "SUPPLY")) and z.contains_price(candle.close, snap.atr_14 * 0.35)),
                     None,
                 )
-                if matching_zone:
+                if matching_zone and hasattr(sig, "zone_id"):
                     sig.zone_id = matching_zone.zone_id
                     sig.zone_tests = matching_zone.zone_tests
             chosen = sig
@@ -493,6 +516,11 @@ class GoldTradingBot:
             if pos.side != chosen.side:
                 return {"status": "NO_TRADE", "reason": "conflict_guard_contradictory_mode"}
 
+        chosen_tag = chosen.setup_tag.value if hasattr(chosen.setup_tag, "value") else str(chosen.setup_tag)
+        chosen_tp = chosen.tp1_midline if hasattr(chosen, "tp1_midline") else chosen.target_price
+        chosen_regime = chosen.regime.value if hasattr(chosen, "regime") else snap.regime.value
+        chosen_panel = getattr(chosen, "strategy_panel", "VWAP_WAVE")
+
         # Mandatory hard SL & dynamic sizing
         struct_dist = abs(chosen.entry_price - chosen.invalidation_price)
         stop_dist = max(struct_dist, self.cfg.min_atr_sl_mult * snap.atr_14)
@@ -502,30 +530,30 @@ class GoldTradingBot:
         )
         lot, skip_reason = self.compute_dynamic_lot(acct, stop_dist)
         if skip_reason or lot <= 0:
-            self._log_event("SKIPPED_ENTRY", {"reason": skip_reason, "setup": chosen.setup_tag.value})
+            self._log_event("SKIPPED_ENTRY", {"reason": skip_reason, "setup": chosen_tag, "strategy_panel": chosen_panel})
             if self.cfg.persist_skipped_setups:
                 self.db.insert_trade_snapshot(
                     {
-                        "id": f"SKIP_{chosen.setup_tag.value}_{int(candle.timestamp)}",
+                        "id": f"SKIP_{chosen_tag}_{int(candle.timestamp)}",
                         "basket_id": f"BKT_{snap.session_key}_{chosen.mode}",
                         "client_order_id": f"SKIP_{int(candle.timestamp)}",
                         "symbol": self.cfg.symbol,
                         "mode": chosen.mode,
-                        "setup_tag": chosen.setup_tag.value,
-                        "regime": chosen.regime.value,
+                        "setup_tag": chosen_tag,
+                        "regime": chosen_regime,
                         "session_tag": session_tag,
                         "side": chosen.side,
                         "status": "SKIPPED",
                         "entry_price": chosen.entry_price,
                         "sl_price": hard_sl,
-                        "tp_price": round(chosen.target_price, 2),
+                        "tp_price": round(chosen_tp, 2),
                         "computed_lot": 0.0,
                         "live_equity": acct.live_equity,
                         "mae_usd": 0.0,
                         "net_pnl_usd": 0.0,
                         "exit_reason": skip_reason,
-                        "zone_id": chosen.zone_id,
-                        "zone_tests": chosen.zone_tests,
+                        "zone_id": getattr(chosen, "zone_id", None),
+                        "zone_tests": getattr(chosen, "zone_tests", 0),
                         "opened_at": datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat(),
                         "candles": [c.__dict__ for c in self.vwap_engine.candles[-40:]],
                         "vwap_series": [
@@ -541,7 +569,7 @@ class GoldTradingBot:
             return {"status": "NO_TRADE", "reason": "max_total_exposure_lots_exceeded"}
 
         basket_id = f"BKT_{snap.session_key}_{chosen.mode}"
-        client_order_id = f"{basket_id}_{chosen.setup_tag.value}_{int(candle.timestamp)}"
+        client_order_id = f"{basket_id}_{chosen_tag}_{int(candle.timestamp)}"
         if client_order_id in self.seen_order_ids:
             return {"status": "NO_TRADE", "reason": "duplicate_client_order_id"}
         self.seen_order_ids.add(client_order_id)
@@ -555,7 +583,7 @@ class GoldTradingBot:
                     "side": chosen.side,
                     "lots": lot,
                     "sl": hard_sl,
-                    "tp": round(chosen.target_price, 2),
+                    "tp": round(chosen_tp, 2),
                     "client_order_id": client_order_id,
                 }
             )
@@ -566,18 +594,24 @@ class GoldTradingBot:
             basket_id=basket_id,
             client_order_id=client_order_id,
             mode=chosen.mode,
-            setup_tag=chosen.setup_tag.value,
+            setup_tag=chosen_tag,
             side=chosen.side,
             lots=lot,
             entry_price=chosen.entry_price,
             hard_sl=hard_sl,
-            tp_price=round(chosen.target_price, 2),
+            tp_price=round(chosen_tp, 2),
             invalidation_price=round(chosen.invalidation_price, 2),
             opened_at=now_ts,
-            regime=chosen.regime.value,
+            regime=chosen_regime,
             session_tag=session_tag,
-            zone_id=chosen.zone_id,
-            zone_tests=chosen.zone_tests,
+            zone_id=getattr(chosen, "zone_id", None),
+            zone_tests=getattr(chosen, "zone_tests", 0),
+            strategy_panel=chosen_panel,
+            pdh=getattr(chosen, "pdh", None),
+            pdl=getattr(chosen, "pdl", None),
+            midline=getattr(chosen, "midline", None),
+            wick_ratio=getattr(chosen, "wick_ratio", None),
+            box_zone=getattr(chosen, "box_zone", None),
         )
         self.fsm = BotFSM.IN_POSITION
         self._log_event(
@@ -585,17 +619,30 @@ class GoldTradingBot:
             {
                 "ticket": ticket,
                 "basket_id": basket_id,
+                "strategy_panel": chosen_panel,
                 "mode": chosen.mode,
-                "setup_tag": chosen.setup_tag.value,
+                "setup_tag": chosen_tag,
                 "side": chosen.side,
                 "lots": lot,
                 "hard_sl": hard_sl,
-                "tp": round(chosen.target_price, 2),
-                "zone_id": chosen.zone_id,
-                "zone_tests": chosen.zone_tests,
+                "tp": round(chosen_tp, 2),
+                "pdh": getattr(chosen, "pdh", None),
+                "pdl": getattr(chosen, "pdl", None),
+                "midline": getattr(chosen, "midline", None),
+                "wick_ratio": getattr(chosen, "wick_ratio", None),
+                "box_zone": getattr(chosen, "box_zone", None),
+                "zone_id": getattr(chosen, "zone_id", None),
+                "zone_tests": getattr(chosen, "zone_tests", 0),
             },
         )
-        return {"status": "OPENED", "ticket": ticket, "mode": chosen.mode, "setup": chosen.setup_tag.value, "lots": lot}
+        return {
+            "status": "OPENED",
+            "ticket": ticket,
+            "strategy_panel": chosen_panel,
+            "mode": chosen.mode,
+            "setup": chosen_tag,
+            "lots": lot,
+        }
 
     def get_runtime_status(self) -> Dict[str, Any]:
         """Read-only snapshot for decoupled UI observability."""
@@ -611,4 +658,5 @@ class GoldTradingBot:
             "asian_high": self.asian_high,
             "asian_low": self.asian_low,
             "rolling_harvest_count": self.rolling_harvest_count,
+            "box_levels": self.box_engine.levels.__dict__ if self.box_engine.levels else None,
         }

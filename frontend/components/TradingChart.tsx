@@ -14,6 +14,7 @@ import SessionRibbon from '@/components/SessionRibbon';
 import NewsTradingPanel, { type NewsStrategyPublish } from '@/components/NewsTradingPanel';
 import CustomAlgorithmicChart from '@/components/CustomAlgorithmicChart';
 import StrategyTabsPanel, { type StrategyPublishPayload, type StrategyTierTabId } from '@/components/StrategyTabsPanel';
+import BoxTheoryPanel, { type BoxChartLine } from '@/components/BoxTheoryPanel';
 
 
 export type ChartTabId =
@@ -24,7 +25,8 @@ export type ChartTabId =
   | 'daily_sweep'
   | 's_tier'
   | 'a_tier'
-  | 'b_tier';
+  | 'b_tier'
+  | 'box_theory';
 
 interface TradingChartProps {
   symbol: string;
@@ -618,6 +620,7 @@ export default function TradingChart({
   const [ictData, setIctData] = useState<IctPublish | null>(null);
   const [newsData, setNewsData] = useState<NewsStrategyPublish | null>(null);
   const [strategyTierData, setStrategyTierData] = useState<StrategyPublishPayload | null>(null);
+  const [boxLines, setBoxLines] = useState<BoxChartLine[]>([]);
 
   const handleStrategyTierPublish = useCallback((pub: StrategyPublishPayload) => {
     setStrategyTierData((prev) => {
@@ -972,6 +975,7 @@ export default function TradingChart({
             { id: 's_tier', label: '🏆 S-Tier (PA + Vol Profile + Footprint)' },
             { id: 'a_tier', label: '💎 A-Tier (Structure + S&D + TPO)' },
             { id: 'b_tier', label: '🛡️ B-Tier (VWAP + Pivots + MA + ATR)' },
+            { id: 'box_theory', label: '📦 Box Theory (PDH / PDL / Midline)' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -1286,6 +1290,23 @@ export default function TradingChart({
             timeframe={timeframe}
             onPublish={handleStrategyTierPublish}
             onAutoFillTrade={onAutoFillTrade}
+          />
+        </div>
+      )}
+
+      {activeTab === 'box_theory' && (
+        <div className="space-y-3">
+          <TVWidgetTab
+            symbol={symbol}
+            timeframe={timeframe}
+            tabId="box_theory"
+            extraLines={boxLines}
+            instructions="📦 Box Theory Overlay: PDH (Top Sell Box), PDL (Bottom Buy Box), and Midline Stay-Out Deadzone."
+          />
+          <BoxTheoryPanel
+            symbol={symbol}
+            timeframe={timeframe}
+            onPublishOverlay={setBoxLines}
           />
         </div>
       )}
