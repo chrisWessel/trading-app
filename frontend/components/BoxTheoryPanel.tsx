@@ -14,6 +14,7 @@ export interface BoxChartLine {
 }
 
 type BoxFocusView = 'ALL' | 'PDH_SELL' | 'PDL_BUY' | 'MID_DEADZONE';
+type BoxAnchorTf = '1d' | '4h' | '1h';
 
 interface BoxTheoryPanelProps {
   symbol: string;
@@ -94,10 +95,12 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
   const [enabled, setEnabled] = useState<boolean>(true);
   const [modeRoute, setModeRoute] = useState<'A' | 'B'>('A');
   const [focusView, setFocusView] = useState<BoxFocusView>('ALL');
+  const [boxAnchor, setBoxAnchor] = useState<BoxAnchorTf>('1d');
   const [metrics, setMetrics] = useState<BoxMetrics | null>(null);
   const [noteText, setNoteText] = useState<string>('');
   const [saveMsg, setSaveMsg] = useState<string>('');
   const chartContainerRef = useRef<HTMLDivElement>(null);
+  const fixedBoxCacheRef = useRef<{ key: string; pdh: number; pdl: number } | null>(null);
 
   const precision = useMemo(() => {
     const s = symbol.toUpperCase();
@@ -108,31 +111,36 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
 
   const computeAndLoad = async () => {
     try {
-      const [{ bars }, { bars: dailyBars }] = await Promise.all([
-        fetchBrowserLiveBars(symbol, timeframe, 120),
-        fetchBrowserLiveBars(symbol, '1d', 10),
-      ]);
+      const { bars } = await fetchBrowserLiveBars(symbol, timeframe, 120);
       if (bars.length >= 20) {
         const closed = bars.slice(0, -1);
 
-        // Use TRUE Previous Day's completed 1D candle for PDH / PDL!
+        // Lock PDH/PDL from the completed previous anchor candle (1D / 4H / 1H) so figures NEVER fluctuate!
+        const lastBarTime = Number((closed[closed.length - 1] as any).time);
+        const utcDay = new Date(lastBarTime * 1000).toISOString().slice(0, 10);
+        const cacheKey = `${symbol}_${boxAnchor}_${utcDay}`;
         let pdh = -Infinity;
         let pdl = Infinity;
-        if (dailyBars.length >= 2) {
-          const prevDay: any = dailyBars[dailyBars.length - 2];
-          pdh = Number(prevDay.high);
-          pdl = Number(prevDay.low);
+
+        if (boxAnchor === '1d' && fixedBoxCacheRef.current?.key === cacheKey) {
+          pdh = fixedBoxCacheRef.current.pdh;
+          pdl = fixedBoxCacheRef.current.pdl;
         } else {
-          // Fallback to prior UTC calendar day inside intraday bars if 1D feed unavailable
-          const lastBarTime = Number((closed[closed.length - 1] as any).time);
-          const todayKey = new Date(lastBarTime * 1000).toISOString().slice(0, 10);
-          const prevDayBars = closed.filter(
-            (b: any) => new Date(Number(b.time) * 1000).toISOString().slice(0, 10) < todayKey
-          );
-          const sourceWindow = prevDayBars.length >= 3 ? prevDayBars : closed.slice(0, Math.floor(closed.length * 0.5));
-          for (const b of sourceWindow as any[]) {
-            pdh = Math.max(pdh, Number(b.high));
-            pdl = Math.min(pdl, Number(b.low));
+          const { bars: anchorBars } = await fetchBrowserLiveBars(symbol, boxAnchor, 10);
+          if (anchorBars.length >= 2) {
+            const prevAnchor: any = anchorBars[anchorBars.length - 2];
+            pdh = Number(prevAnchor.high);
+            pdl = Number(prevAnchor.low);
+            fixedBoxCacheRef.current = { key: cacheKey, pdh, pdl };
+          } else {
+            const prevDayBars = closed.filter(
+              (b: any) => new Date(Number(b.time) * 1000).toISOString().slice(0, 10) < utcDay
+            );
+            const sourceWindow = prevDayBars.length >= 3 ? prevDayBars : closed.slice(0, Math.floor(closed.length * 0.5));
+            for (const b of sourceWindow as any[]) {
+              pdh = Math.max(pdh, Number(b.high));
+              pdl = Math.min(pdl, Number(b.low));
+            }
           }
         }
 
@@ -256,7 +264,7 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
     computeAndLoad();
     const id = setInterval(computeAndLoad, 15000);
     return () => clearInterval(id);
-  }, [symbol, timeframe]);
+  }, [symbol, timeframe, boxAnchor]);
 
   // Render crisp Lightweight Charts Box Plot with marked levels & John Wick markers
   useEffect(() => {
@@ -405,6 +413,20 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs font-mono">
+          <select
+            aria-label="Box Anchor Timeframe"
+            value={boxAnchor}
+            onChange={(e) => {
+              fixedBoxCacheRef.current = null;
+              setBoxAnchor(e.target.value as BoxAnchorTf);
+            }}
+            className="px-2 py-1 rounded-lg font-bold bg-slate-950 text-amber-300 border border-amber-500/40"
+            title="Select which completed candle defines the fixed Box (Daily PDH/PDL, 4H, or 1H)"
+          >
+            <option value="1d">Daily Box (PDH/PDL)</option>
+            <option value="4h">4H Box (Prev 4H)</option>
+            <option value="1h">1H Box (Prev 1H)</option>
+          </select>
           <button
             type="button"
             onClick={() => setEnabled((v) => !v)}
