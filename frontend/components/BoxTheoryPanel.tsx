@@ -108,24 +108,31 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
 
   const computeAndLoad = async () => {
     try {
-      const { bars } = await fetchBrowserLiveBars(symbol, timeframe, 120);
+      const [{ bars }, { bars: dailyBars }] = await Promise.all([
+        fetchBrowserLiveBars(symbol, timeframe, 120),
+        fetchBrowserLiveBars(symbol, '1d', 10),
+      ]);
       if (bars.length >= 20) {
         const closed = bars.slice(0, -1);
-        const half = Math.max(10, Math.floor(closed.length * 0.5));
-        const prevWindow = closed.slice(0, half);
 
+        // Use TRUE Previous Day's completed 1D candle for PDH / PDL!
         let pdh = -Infinity;
         let pdl = Infinity;
-        let pdhBarTime = Number((prevWindow[0] as any).time);
-        let pdlBarTime = Number((prevWindow[0] as any).time);
-        for (const b of prevWindow as any[]) {
-          if (Number(b.high) > pdh) {
-            pdh = Number(b.high);
-            pdhBarTime = Number(b.time);
-          }
-          if (Number(b.low) < pdl) {
-            pdl = Number(b.low);
-            pdlBarTime = Number(b.time);
+        if (dailyBars.length >= 2) {
+          const prevDay: any = dailyBars[dailyBars.length - 2];
+          pdh = Number(prevDay.high);
+          pdl = Number(prevDay.low);
+        } else {
+          // Fallback to prior UTC calendar day inside intraday bars if 1D feed unavailable
+          const lastBarTime = Number((closed[closed.length - 1] as any).time);
+          const todayKey = new Date(lastBarTime * 1000).toISOString().slice(0, 10);
+          const prevDayBars = closed.filter(
+            (b: any) => new Date(Number(b.time) * 1000).toISOString().slice(0, 10) < todayKey
+          );
+          const sourceWindow = prevDayBars.length >= 3 ? prevDayBars : closed.slice(0, Math.floor(closed.length * 0.5));
+          for (const b of sourceWindow as any[]) {
+            pdh = Math.max(pdh, Number(b.high));
+            pdl = Math.min(pdl, Number(b.low));
           }
         }
 
@@ -171,25 +178,9 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
           activeSetup = 'BOX_BUY_PDL';
         }
 
-        // Scan recent window for John Wick rejection markers on the chart
-        const wickMarkers: SeriesMarker<Time>[] = [
-          {
-            time: pdhBarTime as Time,
-            position: 'aboveBar',
-            color: '#f43f5e',
-            shape: 'circle',
-            text: `PDH $${pdh.toFixed(precision)}`,
-          },
-          {
-            time: pdlBarTime as Time,
-            position: 'belowBar',
-            color: '#10b981',
-            shape: 'circle',
-            text: `PDL $${pdl.toFixed(precision)}`,
-          },
-        ];
-
-        for (const b of closed.slice(half) as any[]) {
+        // Scan recent closed bars for John Wick rejection markers on the chart
+        const wickMarkers: SeriesMarker<Time>[] = [];
+        for (const b of closed as any[]) {
           const bh = Number(b.high);
           const bl = Number(b.low);
           const bo = Number(b.open);
@@ -239,8 +230,6 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
             low: Number(b.low),
             close: Number(b.close),
           })),
-          pdhBarTime,
-          pdlBarTime,
           wickMarkers,
         };
         setMetrics(next);
