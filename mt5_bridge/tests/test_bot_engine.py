@@ -143,6 +143,51 @@ class TestBotRiskAndGates(unittest.TestCase):
         lessons = self.db.list_lessons()
         self.assertGreaterEqual(len(lessons), 7)
 
+    def test_deterministic_recalculate_matches_incremental(self) -> None:
+        eng_inc = SessionVWAPWaveEngine()
+        eng_det = SessionVWAPWaveEngine()
+        base = _ts(8, 0)
+        bars = [Candle(base + i * 300, 3600 + i * 0.2, 3602 + i * 0.2, 3599 + i * 0.2, 3601 + i * 0.2, 120) for i in range(12)]
+        snap_inc = None
+        for b in bars:
+            snap_inc = eng_inc.update_closed_candle(b)
+        snap_det = eng_det.recalculate(bars)
+        assert snap_inc is not None and snap_det is not None
+        self.assertAlmostEqual(snap_inc.vwap, snap_det.vwap, places=6)
+        self.assertAlmostEqual(snap_inc.upper_1s, snap_det.upper_1s, places=6)
+
+    def test_fee_slippage_and_asymmetric_cooldown(self) -> None:
+        from bot_engine import OpenPositionState
+        self.bot.cfg.commission_per_lot_usd = 7.0
+        self.bot.cfg.estimated_slippage_per_lot_usd = 3.0
+        self.bot.cfg.mode_a_target_cooldown_sec = 3.0
+        self.bot.session_key = "2026-12-22"
+        self.bot.session_start_equity = 1000.0
+        ts = _ts(9, 30)
+        snap = self.bot.vwap_engine.update_closed_candle(Candle(ts, 3600, 3602, 3599, 3601, 100))
+        self.bot.open_positions["T1"] = OpenPositionState(
+            ticket="T1",
+            basket_id="BKT_2026-12-22_A",
+            client_order_id="CID_1",
+            mode="A",
+            setup_tag="FVAE",
+            side="BUY",
+            lots=0.10,
+            entry_price=3600.0,
+            hard_sl=3595.0,
+            tp_price=3605.0,
+            invalidation_price=3596.0,
+            opened_at=ts,
+            regime="BALANCE",
+            session_tag="LONDON",
+        )
+        self.bot._close_position("T1", 3605.0, "target", ts + 60, snap, "LONDON")
+        # Raw PnL = (3605 - 3600) * 0.10 * 100 = $50.00; fees+slippage = 0.10 * (7 + 3) = $1.00 -> $49.00
+        self.assertEqual(self.bot.realized_pnl_today, 49.0)
+        self.assertEqual(self.bot.rolling_harvest_count, 1)
+        self.assertEqual(self.bot.fsm, BotFSM.COOLDOWN)
+        self.assertAlmostEqual(self.bot.cooldown_until, ts + 63.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

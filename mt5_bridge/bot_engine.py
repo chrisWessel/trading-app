@@ -111,6 +111,9 @@ class BotRiskConfig:
     account_equity_floor: float = 0.0  # Configurable; <= 0 disables floor unless set
     daily_target_min: float = 0.0  # Disables Mode A once reached (0 = disabled)
     daily_target_max: float = 0.0  # Halts all entries once reached (0 = disabled)
+    commission_per_lot_usd: float = 0.0
+    estimated_slippage_per_lot_usd: float = 0.0
+    persist_skipped_setups: bool = True
 
     # Logging
     log_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parent / "logs")
@@ -194,7 +197,7 @@ class GoldTradingBot:
         cols = [
             "basket_id", "client_order_id", "mode", "setup_tag", "regime",
             "session_tag", "side", "live_equity", "computed_lot", "entry_price",
-            "exit_price", "hard_sl", "mae_usd", "exit_reason", "net_pnl_usd",
+            "exit_price", "hard_sl", "basket_mae", "fees_usd", "exit_reason", "net_pnl_usd",
         ]
         with open(self._csv_path, "a", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=cols)
@@ -276,17 +279,23 @@ class GoldTradingBot:
         now_ts: float,
         snap: VWAPSnapshot,
         session_tag: str,
+        swap_usd: float = 0.0,
     ) -> None:
         pos = self.open_positions.pop(ticket, None)
         if not pos:
             return
+        close_resp: Dict[str, Any] = {}
         if self.close_order_fn:
-            self.close_order_fn(ticket, exit_price, exit_reason)
+            close_resp = self.close_order_fn(ticket, exit_price, exit_reason) or {}
 
         raw_pnl = (
             (exit_price - pos.entry_price) if pos.side == "BUY" else (pos.entry_price - exit_price)
         ) * pos.lots * 100.0
-        net_pnl = round(raw_pnl, 2)
+        fees_usd = float(close_resp.get("fees_usd", pos.lots * self.cfg.commission_per_lot_usd))
+        slippage_usd = float(close_resp.get("slippage_usd", pos.lots * self.cfg.estimated_slippage_per_lot_usd))
+        swap_val = float(close_resp.get("swap_usd", swap_usd))
+        net_pnl = round(raw_pnl - fees_usd - slippage_usd + swap_val, 2)
+        basket_mae = round(max(pos.mae_usd, *(p.mae_usd for p in self.open_positions.values())) if self.open_positions else pos.mae_usd, 2)
         self.realized_pnl_today = round(self.realized_pnl_today + net_pnl, 2)
 
         row = {
@@ -302,7 +311,8 @@ class GoldTradingBot:
             "entry_price": pos.entry_price,
             "exit_price": exit_price,
             "hard_sl": pos.hard_sl,
-            "mae_usd": pos.mae_usd,
+            "basket_mae": basket_mae,
+            "fees_usd": round(fees_usd + slippage_usd, 2),
             "exit_reason": exit_reason,
             "net_pnl_usd": net_pnl,
         }
@@ -493,6 +503,38 @@ class GoldTradingBot:
         lot, skip_reason = self.compute_dynamic_lot(acct, stop_dist)
         if skip_reason or lot <= 0:
             self._log_event("SKIPPED_ENTRY", {"reason": skip_reason, "setup": chosen.setup_tag.value})
+            if self.cfg.persist_skipped_setups:
+                self.db.insert_trade_snapshot(
+                    {
+                        "id": f"SKIP_{chosen.setup_tag.value}_{int(candle.timestamp)}",
+                        "basket_id": f"BKT_{snap.session_key}_{chosen.mode}",
+                        "client_order_id": f"SKIP_{int(candle.timestamp)}",
+                        "symbol": self.cfg.symbol,
+                        "mode": chosen.mode,
+                        "setup_tag": chosen.setup_tag.value,
+                        "regime": chosen.regime.value,
+                        "session_tag": session_tag,
+                        "side": chosen.side,
+                        "status": "SKIPPED",
+                        "entry_price": chosen.entry_price,
+                        "sl_price": hard_sl,
+                        "tp_price": round(chosen.target_price, 2),
+                        "computed_lot": 0.0,
+                        "live_equity": acct.live_equity,
+                        "mae_usd": 0.0,
+                        "net_pnl_usd": 0.0,
+                        "exit_reason": skip_reason,
+                        "zone_id": chosen.zone_id,
+                        "zone_tests": chosen.zone_tests,
+                        "opened_at": datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat(),
+                        "candles": [c.__dict__ for c in self.vwap_engine.candles[-40:]],
+                        "vwap_series": [
+                            {"time": s.timestamp, "vwap": s.vwap, "upper": s.upper_1s, "lower": s.lower_1s}
+                            for s in self.vwap_engine.snapshots[-40:]
+                        ],
+                        "sd_zones": [z.__dict__ for z in fresh_zones[:4]],
+                    }
+                )
             return {"status": "NO_TRADE", "reason": skip_reason}
 
         if self.total_open_lots + lot > self.cfg.max_total_exposure_lots:
@@ -554,3 +596,19 @@ class GoldTradingBot:
             },
         )
         return {"status": "OPENED", "ticket": ticket, "mode": chosen.mode, "setup": chosen.setup_tag.value, "lots": lot}
+
+    def get_runtime_status(self) -> Dict[str, Any]:
+        """Read-only snapshot for decoupled UI observability."""
+        return {
+            "fsm": self.fsm.value,
+            "session_key": self.session_key,
+            "session_start_equity": self.session_start_equity,
+            "session_peak_equity": self.session_peak_equity,
+            "realized_pnl_today": self.realized_pnl_today,
+            "open_positions_count": self.open_positions_count,
+            "total_open_lots": self.total_open_lots,
+            "basket_unrealized_pnl": self.basket_unrealized_pnl,
+            "asian_high": self.asian_high,
+            "asian_low": self.asian_low,
+            "rolling_harvest_count": self.rolling_harvest_count,
+        }
