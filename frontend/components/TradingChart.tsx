@@ -1295,20 +1295,11 @@ export default function TradingChart({
       )}
 
       {activeTab === 'box_theory' && (
-        <div className="space-y-3">
-          <TVWidgetTab
-            symbol={symbol}
-            timeframe={timeframe}
-            tabId="box_theory"
-            extraLines={boxLines}
-            instructions="📦 Box Theory Overlay: PDH (Top Sell Box), PDL (Bottom Buy Box), and Midline Stay-Out Deadzone."
-          />
-          <BoxTheoryPanel
-            symbol={symbol}
-            timeframe={timeframe}
-            onPublishOverlay={setBoxLines}
-          />
-        </div>
+        <BoxTheoryPanel
+          symbol={symbol}
+          timeframe={timeframe}
+          onPublishOverlay={setBoxLines}
+        />
       )}
     </div>
   );

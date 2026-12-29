@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createChart, ColorType, type IChartApi, type Time } from 'lightweight-charts';
-import { Box, ShieldAlert, Save, CheckCircle2, RefreshCw } from 'lucide-react';
+import { createChart, ColorType, type IChartApi, type SeriesMarker, type Time } from 'lightweight-charts';
+import { Box, ShieldAlert, Save, CheckCircle2, RefreshCw, Info } from 'lucide-react';
 import { fetchBrowserLiveBars } from '@/lib/browserFallbackEngine';
 
 export interface BoxChartLine {
@@ -12,6 +12,8 @@ export interface BoxChartLine {
   lineStyle?: 0 | 1 | 2 | 3 | 4;
   title: string;
 }
+
+type BoxFocusView = 'ALL' | 'PDH_SELL' | 'PDL_BUY' | 'MID_DEADZONE';
 
 interface BoxTheoryPanelProps {
   symbol: string;
@@ -33,16 +35,69 @@ interface BoxMetrics {
   upperWickRatio: number;
   lowerWickRatio: number;
   activeSetup: 'BOX_SELL_PDH' | 'BOX_BUY_PDL' | 'NO_TRADE (MIDLINE)' | 'FLAT';
+  candles: Array<{ time: number; open: number; high: number; low: number; close: number }>;
+  pdhBarTime?: number;
+  pdlBarTime?: number;
+  wickMarkers: SeriesMarker<Time>[];
 }
+
+const FOCUS_EXPLANATIONS: Record<
+  BoxFocusView,
+  { title: string; summary: string; rules: string[]; avoid: string }
+> = {
+  ALL: {
+    title: 'Full Daily Box Structure (PDH → Midline → PDL)',
+    summary:
+      'Price spends most of the day rotating inside the Previous Day High (PDH) and Previous Day Low (PDL) box. Best trades happen ONLY at the top or bottom edges—never in the middle.',
+    rules: [
+      'PDH (Red Line) = Yesterday’s highest price (Institutional Sell Liquidity).',
+      'PDL (Green Line) = Yesterday’s lowest price (Institutional Buy Liquidity).',
+      'Midline (Yellow Line) = 50% Fair Value — primary Take Profit 1 (TP1) for edge trades.',
+    ],
+    avoid: 'Do NOT open new trades inside the shaded yellow Midline Deadzone—R:R is poor and chop is highest.',
+  },
+  PDH_SELL: {
+    title: '🔴 PDH Sweep & "John Wick" Rejection (SELL Setup)',
+    summary:
+      'Price pokes above or tests PDH to sweep buy-stop liquidity, then leaves a long upper rejection wick and closes back INSIDE the box.',
+    rules: [
+      'Entry: On candle close back below PDH with upper wick ≥ 50% of candle range.',
+      'Hard Stop Loss: Just above the rejection wick high + ATR buffer.',
+      'TP1: Midline (50% of box) | TP2: PDL (bottom of box).',
+    ],
+    avoid: 'Do NOT sell if the candle closes cleanly ABOVE PDH with a full body—that is a breakout, not a rejection.',
+  },
+  PDL_BUY: {
+    title: '🟢 PDL Sweep & "John Wick" Rejection (BUY Setup)',
+    summary:
+      'Price dips below or tests PDL to sweep sell-stop liquidity, then leaves a long lower rejection wick and closes back INSIDE the box.',
+    rules: [
+      'Entry: On candle close back above PDL with lower wick ≥ 50% of candle range.',
+      'Hard Stop Loss: Just below the rejection wick low - ATR buffer.',
+      'TP1: Midline (50% of box) | TP2: PDH (top of box).',
+    ],
+    avoid: 'Do NOT buy if the candle closes cleanly BELOW PDL with a full red body.',
+  },
+  MID_DEADZONE: {
+    title: '🟡 Midline Stay-Out Deadzone (NO_TRADE Zone)',
+    summary:
+      'The center ±18% around the 50% Midline is where institutions trap impatient traders. Let price come to PDH or PDL.',
+    rules: [
+      'Status flips to NO_TRADE (MIDLINE) whenever price closes inside this zone.',
+      'Use the Midline ONLY as TP1 to bank profits from PDH/PDL edge entries.',
+    ],
+    avoid: 'Never chase mid-box candles. Wait for an edge sweep at PDH or PDL.',
+  },
+};
 
 export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: BoxTheoryPanelProps) {
   const [enabled, setEnabled] = useState<boolean>(true);
   const [modeRoute, setModeRoute] = useState<'A' | 'B'>('A');
+  const [focusView, setFocusView] = useState<BoxFocusView>('ALL');
   const [metrics, setMetrics] = useState<BoxMetrics | null>(null);
-  const [snapshots, setSnapshots] = useState<any[]>([]);
   const [noteText, setNoteText] = useState<string>('');
   const [saveMsg, setSaveMsg] = useState<string>('');
-  const replayRef = useRef<HTMLDivElement>(null);
+  const chartContainerRef = useRef<HTMLDivElement>(null);
 
   const precision = useMemo(() => {
     const s = symbol.toUpperCase();
@@ -55,12 +110,25 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
     try {
       const { bars } = await fetchBrowserLiveBars(symbol, timeframe, 120);
       if (bars.length >= 20) {
-        // Closed bars only (exclude latest forming bar)
         const closed = bars.slice(0, -1);
         const half = Math.max(10, Math.floor(closed.length * 0.5));
         const prevWindow = closed.slice(0, half);
-        const pdh = Math.max(...prevWindow.map((b: any) => Number(b.high)));
-        const pdl = Math.min(...prevWindow.map((b: any) => Number(b.low)));
+
+        let pdh = -Infinity;
+        let pdl = Infinity;
+        let pdhBarTime = Number((prevWindow[0] as any).time);
+        let pdlBarTime = Number((prevWindow[0] as any).time);
+        for (const b of prevWindow as any[]) {
+          if (Number(b.high) > pdh) {
+            pdh = Number(b.high);
+            pdhBarTime = Number(b.time);
+          }
+          if (Number(b.low) < pdl) {
+            pdl = Number(b.low);
+            pdlBarTime = Number(b.time);
+          }
+        }
+
         const boxHeight = Math.max(1e-6, pdh - pdl);
         const midline = (pdh + pdl) / 2;
         const topEdgeLow = pdh - boxHeight * 0.22;
@@ -85,11 +153,70 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
         let activeSetup: BoxMetrics['activeSetup'] = 'FLAT';
         if (zone === 'MID_DEADZONE') {
           activeSetup = 'NO_TRADE (MIDLINE)';
-        } else if (zone === 'TOP' && hi >= pdh - boxHeight * 0.05 && liveClose < pdh && upperWickRatio >= 0.5 && liveClose <= op) {
+        } else if (
+          zone === 'TOP' &&
+          hi >= pdh - boxHeight * 0.05 &&
+          liveClose < pdh &&
+          upperWickRatio >= 0.5 &&
+          liveClose <= op
+        ) {
           activeSetup = 'BOX_SELL_PDH';
-        } else if (zone === 'BOTTOM' && lo <= pdl + boxHeight * 0.05 && liveClose > pdl && lowerWickRatio >= 0.5 && liveClose >= op) {
+        } else if (
+          zone === 'BOTTOM' &&
+          lo <= pdl + boxHeight * 0.05 &&
+          liveClose > pdl &&
+          lowerWickRatio >= 0.5 &&
+          liveClose >= op
+        ) {
           activeSetup = 'BOX_BUY_PDL';
         }
+
+        // Scan recent window for John Wick rejection markers on the chart
+        const wickMarkers: SeriesMarker<Time>[] = [
+          {
+            time: pdhBarTime as Time,
+            position: 'aboveBar',
+            color: '#f43f5e',
+            shape: 'circle',
+            text: `PDH $${pdh.toFixed(precision)}`,
+          },
+          {
+            time: pdlBarTime as Time,
+            position: 'belowBar',
+            color: '#10b981',
+            shape: 'circle',
+            text: `PDL $${pdl.toFixed(precision)}`,
+          },
+        ];
+
+        for (const b of closed.slice(half) as any[]) {
+          const bh = Number(b.high);
+          const bl = Number(b.low);
+          const bo = Number(b.open);
+          const bc = Number(b.close);
+          const br = Math.max(1e-9, bh - bl);
+          const uw = (bh - Math.max(bo, bc)) / br;
+          const lw = (Math.min(bo, bc) - bl) / br;
+          if (bh >= topEdgeLow && bc < pdh && uw >= 0.5 && bc <= bo) {
+            wickMarkers.push({
+              time: Number(b.time) as Time,
+              position: 'aboveBar',
+              color: '#f43f5e',
+              shape: 'arrowDown',
+              text: `SELL WICK (${Math.round(uw * 100)}%)`,
+            });
+          } else if (bl <= bottomEdgeHigh && bc > pdl && lw >= 0.5 && bc >= bo) {
+            wickMarkers.push({
+              time: Number(b.time) as Time,
+              position: 'belowBar',
+              color: '#10b981',
+              shape: 'arrowUp',
+              text: `BUY WICK (${Math.round(lw * 100)}%)`,
+            });
+          }
+        }
+
+        wickMarkers.sort((a, b) => Number(a.time) - Number(b.time));
 
         const next: BoxMetrics = {
           pdh,
@@ -105,26 +232,31 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
           upperWickRatio,
           lowerWickRatio,
           activeSetup,
+          candles: closed.map((b: any) => ({
+            time: Number(b.time),
+            open: Number(b.open),
+            high: Number(b.high),
+            low: Number(b.low),
+            close: Number(b.close),
+          })),
+          pdhBarTime,
+          pdlBarTime,
+          wickMarkers,
         };
         setMetrics(next);
 
         if (onPublishOverlay) {
           onPublishOverlay([
             { price: pdh, color: '#f43f5e', lineWidth: 2, lineStyle: 0, title: '📦 PDH (SELL BOX TOP)' },
-            { price: topEdgeLow, color: '#fb7185', lineWidth: 1, lineStyle: 2, title: 'SELL EDGE ZONE' },
-            { price: deadzoneHigh, color: '#f59e0b', lineWidth: 1, lineStyle: 3, title: 'STAY OUT (MID TOP)' },
-            { price: midline, color: '#eab308', lineWidth: 2, lineStyle: 2, title: '📦 MIDLINE (TP1 / DEADZONE)' },
-            { price: deadzoneLow, color: '#f59e0b', lineWidth: 1, lineStyle: 3, title: 'STAY OUT (MID BOT)' },
-            { price: bottomEdgeHigh, color: '#34d399', lineWidth: 1, lineStyle: 2, title: 'BUY EDGE ZONE' },
+            { price: midline, color: '#eab308', lineWidth: 2, lineStyle: 2, title: '📦 MIDLINE (TP1)' },
             { price: pdl, color: '#10b981', lineWidth: 2, lineStyle: 0, title: '📦 PDL (BUY BOX BOTTOM)' },
           ]);
         }
       }
 
-      const res = await fetch('/api/academy?setup_tag=BOX_BUY_PDL', { cache: 'no-store' });
+      const res = await fetch('/api/academy', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
-        setSnapshots(data.snapshots || []);
         const boxNote = (data.notes || []).find((n: any) => n.ref_id === 'box_theory');
         if (boxNote && !noteText) setNoteText(boxNote.markdown_body || '');
       }
@@ -137,16 +269,17 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
     return () => clearInterval(id);
   }, [symbol, timeframe]);
 
+  // Render crisp Lightweight Charts Box Plot with marked levels & John Wick markers
   useEffect(() => {
-    if (!replayRef.current || !snapshots.length || !snapshots[0]?.candles?.length) return;
-    const snap = snapshots[0];
-    const chart: IChartApi = createChart(replayRef.current, {
-      layout: { background: { type: ColorType.Solid, color: '#020617' }, textColor: '#94a3b8' },
+    if (!chartContainerRef.current || !metrics?.candles.length) return;
+    const chart: IChartApi = createChart(chartContainerRef.current, {
+      layout: { background: { type: ColorType.Solid, color: '#020617' }, textColor: '#cbd5e1' },
       grid: { vertLines: { color: '#1e293b' }, horzLines: { color: '#1e293b' } },
-      width: replayRef.current.clientWidth,
-      height: 220,
+      width: chartContainerRef.current.clientWidth,
+      height: 440,
       timeScale: { timeVisible: true, secondsVisible: false },
     });
+
     const series = chart.addCandlestickSeries({
       upColor: '#22c55e',
       downColor: '#ef4444',
@@ -155,20 +288,95 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
       wickDownColor: '#ef4444',
     });
     series.setData(
-      snap.candles.map((c: any) => ({
-        time: c.timestamp as Time,
+      metrics.candles.map((c) => ({
+        time: c.time as Time,
         open: c.open,
         high: c.high,
         low: c.low,
         close: c.close,
       }))
     );
-    if (snap.entry_price) series.createPriceLine({ price: snap.entry_price, color: '#38bdf8', lineWidth: 2, title: 'ENTRY' });
-    if (snap.sl_price) series.createPriceLine({ price: snap.sl_price, color: '#f43f5e', lineWidth: 1, lineStyle: 2, title: 'SL' });
-    if (snap.tp_price) series.createPriceLine({ price: snap.tp_price, color: '#10b981', lineWidth: 2, title: 'TP' });
+    series.setMarkers(metrics.wickMarkers);
+
+    // Draw Box lines dynamically based on selected focusView
+    if (focusView === 'ALL' || focusView === 'PDH_SELL') {
+      series.createPriceLine({
+        price: metrics.pdh,
+        color: '#f43f5e',
+        lineWidth: 2,
+        lineStyle: 0,
+        axisLabelVisible: true,
+        title: `🔴 PDH SELL TOP ($${metrics.pdh.toFixed(precision)})`,
+      });
+      series.createPriceLine({
+        price: metrics.topEdgeLow,
+        color: '#fb7185',
+        lineWidth: 1,
+        lineStyle: 2,
+        axisLabelVisible: true,
+        title: 'SELL ZONE FLOOR',
+      });
+    }
+
+    if (focusView === 'ALL' || focusView === 'MID_DEADZONE') {
+      series.createPriceLine({
+        price: metrics.deadzoneHigh,
+        color: '#f59e0b',
+        lineWidth: 1,
+        lineStyle: 3,
+        axisLabelVisible: true,
+        title: '⚠️ STAY OUT TOP',
+      });
+      series.createPriceLine({
+        price: metrics.midline,
+        color: '#eab308',
+        lineWidth: 2,
+        lineStyle: 2,
+        axisLabelVisible: true,
+        title: `🟡 MIDLINE 50% / TP1 ($${metrics.midline.toFixed(precision)})`,
+      });
+      series.createPriceLine({
+        price: metrics.deadzoneLow,
+        color: '#f59e0b',
+        lineWidth: 1,
+        lineStyle: 3,
+        axisLabelVisible: true,
+        title: '⚠️ STAY OUT BOTTOM',
+      });
+    }
+
+    if (focusView === 'ALL' || focusView === 'PDL_BUY') {
+      series.createPriceLine({
+        price: metrics.bottomEdgeHigh,
+        color: '#34d399',
+        lineWidth: 1,
+        lineStyle: 2,
+        axisLabelVisible: true,
+        title: 'BUY ZONE CEILING',
+      });
+      series.createPriceLine({
+        price: metrics.pdl,
+        color: '#10b981',
+        lineWidth: 2,
+        lineStyle: 0,
+        axisLabelVisible: true,
+        title: `🟢 PDL BUY BOTTOM ($${metrics.pdl.toFixed(precision)})`,
+      });
+    }
+
     chart.timeScale().fitContent();
-    return () => chart.remove();
-  }, [snapshots]);
+
+    const handleResize = () => {
+      if (chartContainerRef.current) {
+        chart.applyOptions({ width: chartContainerRef.current.clientWidth });
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      chart.remove();
+    };
+  }, [metrics, focusView, precision]);
 
   const handleSaveNote = async () => {
     setSaveMsg('Saving...');
@@ -192,15 +400,18 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
     }
   };
 
+  const activeExplanation = FOCUS_EXPLANATIONS[focusView];
+
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">
+      {/* Header + Quick Toggles */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
         <div className="flex items-center gap-2">
           <Box className="w-5 h-5 text-amber-400" />
           <div>
             <h3 className="text-sm font-black text-white">📦 Box Theory (PDH / PDL / Midline)</h3>
             <p className="text-[11px] text-slate-400">
-              Read-only John Wick rejection detector at daily box extremes · Stay out in Midline deadzone.
+              Select any Box Setup below to highlight its exact lines on the chart &amp; read the execution rules.
             </p>
           </div>
         </div>
@@ -234,10 +445,43 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
         </div>
       </div>
 
+      {/* Interactive Selector Buttons */}
+      <div className="flex flex-wrap gap-2 text-xs font-bold">
+        {[
+          { id: 'ALL', label: '📦 Full Box (PDH + Mid + PDL)' },
+          { id: 'PDH_SELL', label: '🔴 PDH Sweep & John Wick (SELL)' },
+          { id: 'PDL_BUY', label: '🟢 PDL Sweep & John Wick (BUY)' },
+          { id: 'MID_DEADZONE', label: '🟡 Midline Stay-Out Deadzone' },
+        ].map((btn) => (
+          <button
+            key={btn.id}
+            type="button"
+            onClick={() => setFocusView(btn.id as BoxFocusView)}
+            className={`px-3 py-1.5 rounded-lg border transition ${
+              focusView === btn.id
+                ? 'bg-indigo-600 text-white border-indigo-400 shadow'
+                : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            {btn.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Marked Interactive Chart */}
+      <div className="relative w-full rounded-xl overflow-hidden border border-slate-800 bg-slate-950">
+        <div ref={chartContainerRef} className="w-full h-[440px]" />
+      </div>
+
+      {/* Live Box Levels & Signal Feed */}
       {metrics && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono text-xs">
-            <div className="bg-rose-950/35 border border-rose-500/40 rounded-lg p-3">
+            <button
+              type="button"
+              onClick={() => setFocusView('PDH_SELL')}
+              className="text-left bg-rose-950/35 hover:bg-rose-950/55 border border-rose-500/40 rounded-lg p-3 transition"
+            >
               <div className="text-[10px] text-rose-300 font-sans font-bold uppercase">PDH SELL EDGE ZONE</div>
               <div className="text-base font-black text-white">${metrics.pdh.toFixed(precision)}</div>
               <div className="text-[10px] text-rose-200/80">
@@ -246,9 +490,13 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
               <div className="text-[10px] text-slate-300 mt-1">
                 Dist to PDH: {(metrics.pdh - metrics.liveClose).toFixed(precision)}
               </div>
-            </div>
+            </button>
 
-            <div className="bg-amber-950/35 border border-amber-500/40 rounded-lg p-3">
+            <button
+              type="button"
+              onClick={() => setFocusView('MID_DEADZONE')}
+              className="text-left bg-amber-950/35 hover:bg-amber-950/55 border border-amber-500/40 rounded-lg p-3 transition"
+            >
               <div className="text-[10px] text-amber-300 font-sans font-bold uppercase">MIDLINE STAY OUT DEADZONE</div>
               <div className="text-base font-black text-amber-300">${metrics.midline.toFixed(precision)}</div>
               <div className="text-[10px] text-amber-200/80">
@@ -257,9 +505,13 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
               <div className="text-[10px] text-slate-300 mt-1">
                 Dist to Mid: {(metrics.liveClose - metrics.midline).toFixed(precision)}
               </div>
-            </div>
+            </button>
 
-            <div className="bg-emerald-950/35 border border-emerald-500/40 rounded-lg p-3">
+            <button
+              type="button"
+              onClick={() => setFocusView('PDL_BUY')}
+              className="text-left bg-emerald-950/35 hover:bg-emerald-950/55 border border-emerald-500/40 rounded-lg p-3 transition"
+            >
               <div className="text-[10px] text-emerald-300 font-sans font-bold uppercase">PDL BUY EDGE ZONE</div>
               <div className="text-base font-black text-white">${metrics.pdl.toFixed(precision)}</div>
               <div className="text-[10px] text-emerald-200/80">
@@ -268,7 +520,7 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
               <div className="text-[10px] text-slate-300 mt-1">
                 Dist to PDL: {(metrics.liveClose - metrics.pdl).toFixed(precision)}
               </div>
-            </div>
+            </button>
           </div>
 
           <div
@@ -288,7 +540,7 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
               ) : (
                 <CheckCircle2 className="w-4 h-4 text-emerald-400" />
               )}
-              <span>Signal: {metrics.activeSetup}</span>
+              <span>Live Signal: {metrics.activeSetup}</span>
             </div>
             <span>
               Zone: {metrics.zone} · Upper Wick: {Math.round(metrics.upperWickRatio * 100)}% · Lower Wick:{' '}
@@ -298,16 +550,27 @@ export default function BoxTheoryPanel({ symbol, timeframe, onPublishOverlay }: 
         </>
       )}
 
-      {snapshots.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="text-[11px] font-bold text-slate-300 uppercase">Latest Box Theory Snapshot Replay</div>
-          <div ref={replayRef} className="w-full rounded-lg overflow-hidden border border-slate-800" />
+      {/* Selected Setup Explanation & Rules Below Chart */}
+      <div className="bg-slate-950 border border-indigo-500/40 rounded-xl p-4 space-y-2.5">
+        <div className="flex items-center gap-2 text-sm font-black text-white">
+          <Info className="w-4 h-4 text-indigo-400" />
+          <span>{activeExplanation.title}</span>
         </div>
-      )}
+        <p className="text-xs text-slate-300 leading-relaxed">{activeExplanation.summary}</p>
+        <ul className="list-disc list-inside text-xs text-emerald-200/90 space-y-1">
+          {activeExplanation.rules.map((r, idx) => (
+            <li key={idx}>{r}</li>
+          ))}
+        </ul>
+        <div className="bg-rose-950/35 border border-rose-500/30 rounded-lg p-2.5 text-xs text-rose-200">
+          <strong>When NOT to Trade:</strong> {activeExplanation.avoid}
+        </div>
+      </div>
 
+      {/* Persistent Markdown Notes */}
       <div className="space-y-2 border-t border-slate-800 pt-3">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-300">Box Theory Markdown Notes</span>
+          <span className="text-xs font-bold text-slate-300">Your Box Theory Notes (Saved)</span>
           <span className="text-xs text-emerald-400">{saveMsg}</span>
         </div>
         <textarea
